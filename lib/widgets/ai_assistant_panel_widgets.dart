@@ -175,22 +175,30 @@ class _ReasoningSectionState extends State<_ReasoningSection> {
                   color: dim,
                 ),
                 const SizedBox(width: 4),
-                Text(
-                  _expanded ? 'Hide reasoning' : 'Show reasoning',
-                  style: TextStyle(
-                    color: dim,
-                    fontSize: 11,
-                    fontStyle: FontStyle.italic,
+                Flexible(
+                  child: Text(
+                    _expanded ? 'Hide reasoning' : 'Show reasoning',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: dim,
+                      fontSize: 11,
+                      fontStyle: FontStyle.italic,
+                    ),
                   ),
                 ),
                 if (widget.tokenCount != null) ...[
                   const SizedBox(width: 6),
-                  Text(
-                    LlmService.reasoningTokenCountLabel(
-                      tokenCount: widget.tokenCount!,
-                      isExact: widget.isExactTokenCount,
+                  Flexible(
+                    child: Text(
+                      LlmService.reasoningTokenCountLabel(
+                        tokenCount: widget.tokenCount!,
+                        isExact: widget.isExactTokenCount,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: dim, fontSize: 11),
                     ),
-                    style: TextStyle(color: dim, fontSize: 11),
                   ),
                 ],
               ],
