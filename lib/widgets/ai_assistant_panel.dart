@@ -96,8 +96,10 @@ enum AiPanelPosition { bottom, right }
 class AiAssistantOverlay extends StatefulWidget {
   const AiAssistantOverlay({
     super.key,
-    required this.child,
-    required this.visible,
+    this.child,
+    this.visible = true,
+    this.embeddedPosition = AiPanelPosition.right,
+    this.onEmbeddedPositionToggle,
     this.onExecuteAsync,
     this.agentConfig,
     this.terminalBackground,
@@ -110,8 +112,16 @@ class AiAssistantOverlay extends StatefulWidget {
     this.sessionRegistry,
   });
 
-  final Widget child;
+  /// 终端内容。为 `null` 时进入嵌入模式：只渲染 Agent 面板本身，不再自带分栏、
+  /// 拖拽手柄和显隐逻辑（桌面端由 FeaturePanelHost 承载）。
+  final Widget? child;
   final bool visible;
+
+  /// 嵌入模式下用于显示位置切换图标的停靠方向。
+  final AiPanelPosition embeddedPosition;
+
+  /// 嵌入模式下点击位置切换按钮的回调。
+  final VoidCallback? onEmbeddedPositionToggle;
 
   /// Execute a command in the Agent's background process and return its
   /// captured stdout/stderr and exit code.
@@ -186,6 +196,7 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
   // Dock side + custom drag-resized extent.  Initialised in [initState]
   // from the host's persisted values; subsequent mutations notify the
   // host via `widget.onLayoutChanged` so the new value rides into config.
+  bool get _embedded => widget.child == null;
   late AiPanelPosition _position;
   double? _customPanelSize;
   final ValueNotifier<int> _slashMenuLayoutRevision = ValueNotifier<int>(0);
@@ -941,9 +952,63 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
     widget.onLayoutChanged?.call(_position, null);
   }
 
+  /// Agent 面板内容（含自带的卡片外观）。浮层模式与嵌入功能区模式共用。
+  Widget _buildPanelContent(
+    AiPanelPosition position,
+    VoidCallback onPositionToggle,
+  ) {
+    return _AiPanelContent(
+      flat: _embedded,
+      busy: _agentBusy,
+      autoExecute: _autoExecute,
+      loopStatus: _agentLoopStatus,
+      messages: _messages,
+      textController: _textController,
+      agentInputFocusNode: _agentInputFocusNode,
+      scrollController: _scrollController,
+      onTranscriptUserScroll: _pauseFollowingLatestTranscript,
+      onSend: _send,
+      pendingImages: _pendingImages,
+      onAddImage: _addImageAttachment,
+      onRemoveImage: (image) => setState(() => _pendingImages.remove(image)),
+      onStop: _cancelAgent,
+      enabledSkills: SkillService.filterEnabled(
+        widget.agentConfig?.enabledSkills,
+      ),
+      layoutRevision: _slashMenuLayoutRevision,
+      queuedCount: _pendingUserInput.length,
+      onAutoExecuteChanged: (v) => setState(() => _autoExecute = v),
+      // Mirror `AgentConfig.markdownEnabled`'s true default so the
+      // very first frame (before agentConfig has been wired in)
+      // doesn't flash plain-text rendering and then "snap" to
+      // markdown on the next rebuild.
+      markdownEnabled: widget.agentConfig?.markdownEnabled ?? true,
+      terminalBackground: widget.terminalBackground,
+      terminalLineHeight: widget.terminalLineHeight,
+      onWriteProposalDecision: _decideWriteProposal,
+      onEditProposalDecision: _decideEditProposal,
+      onDangerProposalDecision: _decideDangerProposal,
+      onQuestionProposalDecision: _decideQuestionProposal,
+      onQuestionProposalOther: _beginCustomQuestionAnswer,
+      hasPendingQuestion: _pendingQuestionProposal != null,
+      position: position,
+      onClear: _clearChat,
+      onNewSession: () => _createNewSession(),
+      onContinueSession: () => _continueSession(),
+      onPositionToggle: onPositionToggle,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (!widget.visible) return widget.child;
+    // 嵌入模式（桌面端功能区）：只渲染面板内容，布局与尺寸由 FeaturePanelHost 负责。
+    if (_embedded) {
+      return _buildPanelContent(
+        widget.embeddedPosition,
+        widget.onEmbeddedPositionToggle ?? () {},
+      );
+    }
+    if (!widget.visible) return widget.child!;
 
     // Paint a fill BEHIND the floating card so the 8 px margin strip
     // around the panel reads as the same surface as the card itself.
@@ -995,46 +1060,7 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
                   _kAiPanelMargin,
                   _kAiPanelMargin,
                 ),
-          child: _AiPanelContent(
-            busy: _agentBusy,
-            autoExecute: _autoExecute,
-            loopStatus: _agentLoopStatus,
-            messages: _messages,
-            textController: _textController,
-            agentInputFocusNode: _agentInputFocusNode,
-            scrollController: _scrollController,
-            onTranscriptUserScroll: _pauseFollowingLatestTranscript,
-            onSend: _send,
-            pendingImages: _pendingImages,
-            onAddImage: _addImageAttachment,
-            onRemoveImage: (image) =>
-                setState(() => _pendingImages.remove(image)),
-            onStop: _cancelAgent,
-            enabledSkills: SkillService.filterEnabled(
-              widget.agentConfig?.enabledSkills,
-            ),
-            layoutRevision: _slashMenuLayoutRevision,
-            queuedCount: _pendingUserInput.length,
-            onAutoExecuteChanged: (v) => setState(() => _autoExecute = v),
-            // Mirror `AgentConfig.markdownEnabled`'s true default so the
-            // very first frame (before agentConfig has been wired in)
-            // doesn't flash plain-text rendering and then "snap" to
-            // markdown on the next rebuild.
-            markdownEnabled: widget.agentConfig?.markdownEnabled ?? true,
-            terminalBackground: widget.terminalBackground,
-            terminalLineHeight: widget.terminalLineHeight,
-            onWriteProposalDecision: _decideWriteProposal,
-            onEditProposalDecision: _decideEditProposal,
-            onDangerProposalDecision: _decideDangerProposal,
-            onQuestionProposalDecision: _decideQuestionProposal,
-            onQuestionProposalOther: _beginCustomQuestionAnswer,
-            hasPendingQuestion: _pendingQuestionProposal != null,
-            position: _position,
-            onClear: _clearChat,
-            onNewSession: () => _createNewSession(),
-            onContinueSession: () => _continueSession(),
-            onPositionToggle: _togglePosition,
-          ),
+          child: _buildPanelContent(_position, _togglePosition),
         );
 
         // Resize handle lives on the edge that abuts the terminal pane.
@@ -1104,7 +1130,7 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
 
   /// Returns the host-provided terminal unchanged. Agent commands run in a
   /// separate background process or SSH channel and never write to its PTY.
-  Widget _buildTerminalBody() => widget.child;
+  Widget _buildTerminalBody() => widget.child!;
 }
 
 class _SessionPicker extends StatefulWidget {

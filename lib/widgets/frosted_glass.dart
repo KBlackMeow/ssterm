@@ -114,9 +114,13 @@ class PopupSurface extends StatelessWidget {
     this.color,
     this.radius = 20.0,
     this.backdropBlur = 0,
+    this.flat = false,
   });
 
   final Widget child;
+
+  /// 为 true 时不画描边和阴影，使表面与周围同色区域无缝衔接（如桌面功能区）。
+  final bool flat;
 
   /// Explicit fill override. If null, uses [AppColors.popup] from context,
   /// falling back to [FrostedGlassStyle.menuFillSolid].
@@ -175,8 +179,8 @@ class PopupSurface extends StatelessWidget {
       decoration: BoxDecoration(
         color: fill,
         borderRadius: br,
-        border: Border.all(color: _border, width: 1),
-        boxShadow: const [_shadow],
+        border: flat ? null : Border.all(color: _border, width: 1),
+        boxShadow: flat ? null : const [_shadow],
       ),
       child: ClipRRect(borderRadius: br, child: content),
     );

@@ -8,8 +8,8 @@ void main() {
     expect('AiAssistantOverlay('.allMatches(source), hasLength(1));
     expect(source, contains('_executeAgentCommand'));
 
-    final overlayStart = source.indexOf('body = AiAssistantOverlay(');
-    final overlayEnd = source.indexOf('\n    return body;', overlayStart);
+    final overlayStart = source.indexOf('Widget _buildAgentOverlay(');
+    final overlayEnd = source.indexOf('\n  Widget _buildPrimaryContent(', overlayStart);
     expect(overlayStart, isNonNegative);
     expect(overlayEnd, greaterThan(overlayStart));
     final overlayWiring = source.substring(overlayStart, overlayEnd);

@@ -123,9 +123,6 @@ abstract class _TerminalHomeViewMethods extends _TerminalHomeSshMethods {
                   );
                 }
               },
-              transferManager: _tabs.isNotEmpty && _active < _tabs.length
-                  ? _tabs[_active].transferManager
-                  : null,
               canSplit: _activeTabCanSplit,
               isSplit: _activeTabIsSplit,
               splitAxis: _activeTabIsSplit ? _tabs[_active].splitAxis : null,
@@ -383,38 +380,75 @@ abstract class _TerminalHomeViewMethods extends _TerminalHomeSshMethods {
       );
     }
 
-    if (tab.kind == _TabKind.ssh &&
-        tab.sftp != null &&
-        tab.transferManager != null) {
-      body = SshSessionView(
-        sftp: tab.sftp!,
-        host: tab.title,
-        remotePath: tab.remotePath!,
-        transferManager: tab.transferManager!,
-        sftpVisible: tab.sftpPanelVisible,
-        onToggleSftp: () =>
-            setState(() => tab.sftpPanelVisible = !tab.sftpPanelVisible),
-        initialPosition: _config.sftpPosition,
-        initialSize: _config.sftpSize,
-        panelBackground: _displayTerminalSettings.chromeBackground,
-        onLayoutChanged: (pos, size) {
-          _config.sftpPosition = pos;
-          _config.sftpSize = size;
-          _config.save();
-        },
-        onOpenEditorTab:
-            ({required path, required initialContent, required mtime}) =>
-                _openEditorTab(
-                  sourceTab: tab,
-                  path: path,
-                  initialContent: initialContent,
-                  mtime: mtime,
-                ),
-        child: body,
-      );
+    if (Platform.isIOS || Platform.isAndroid) {
+      // 手机端：保持原有的 Agent 停靠面板，SFTP 走独立页面。
+      return _buildAgentOverlay(tab, child: body);
     }
 
-    body = AiAssistantOverlay(
+    // 桌面端：shell 区域 + 功能区（Agent / SFTP 一次显示一个，状态常驻）。
+    final position = _config.featurePanelPosition;
+    final canSftp =
+        tab.kind == _TabKind.ssh &&
+        tab.sftp != null &&
+        tab.transferManager != null;
+    return FeaturePanelHost(
+      active: tab.activePanel,
+      position: position,
+      width: _config.featurePanelWidth,
+      height: _config.featurePanelHeight,
+      background: _displayTerminalSettings.chromeBackground,
+      onSizeChanged: (size) {
+        setState(() {
+          if (position == FeaturePanelPosition.right) {
+            _config.featurePanelWidth = size;
+          } else {
+            _config.featurePanelHeight = size;
+          }
+        });
+        _config.save();
+      },
+      agent: _buildAgentOverlay(tab),
+      sftp: canSftp
+          ? SftpPanelCard(
+              key: ValueKey('sftp-${tab.hashCode}'),
+              sftp: tab.sftp!,
+              host: tab.title,
+              remotePath: tab.remotePath!,
+              transferManager: tab.transferManager!,
+              background: _displayTerminalSettings.chromeBackground,
+              position: position == FeaturePanelPosition.right
+                  ? SftpPanelPosition.right
+                  : SftpPanelPosition.bottom,
+              onPositionChanged: (_) => _toggleFeaturePanelPosition(),
+              onClose: () => setState(() => tab.activePanel = null),
+              onOpenEditorTab:
+                  ({required path, required initialContent, required mtime}) =>
+                      _openEditorTab(
+                        sourceTab: tab,
+                        path: path,
+                        initialContent: initialContent,
+                        mtime: mtime,
+                      ),
+            )
+          : null,
+      child: body,
+    );
+  }
+
+  void _toggleFeaturePanelPosition() {
+    setState(() {
+      _config.featurePanelPosition =
+          _config.featurePanelPosition == FeaturePanelPosition.right
+          ? FeaturePanelPosition.bottom
+          : FeaturePanelPosition.right;
+    });
+    _config.save();
+  }
+
+  /// 构建 Agent 面板。传入 [child] 时为手机端的停靠浮层；不传则为桌面端功能区
+  /// 的嵌入模式（只渲染面板本身）。
+  Widget _buildAgentOverlay(_Tab tab, {Widget? child}) {
+    return AiAssistantOverlay(
       key: ValueKey('agent-${tab.hashCode}'),
       visible: tab.agentPanelVisible,
       onExecuteAsync: (cmd, {isCancelled, onUpdate, onSilence}) =>
@@ -449,10 +483,13 @@ abstract class _TerminalHomeViewMethods extends _TerminalHomeSshMethods {
         _config.agentSize = size;
         _config.save();
       },
-      child: body,
+      embeddedPosition:
+          _config.featurePanelPosition == FeaturePanelPosition.right
+          ? AiPanelPosition.right
+          : AiPanelPosition.bottom,
+      onEmbeddedPositionToggle: _toggleFeaturePanelPosition,
+      child: child,
     );
-
-    return body;
   }
 
   Widget _buildPrimaryContent(

@@ -8,9 +8,9 @@ import 'dart:io';
 import '../utils/app_dir.dart';
 
 import '../services/local_shell_discovery.dart';
-import '../views/ssh_session_view.dart';
 import '../widgets/ai_assistant_panel.dart' show AiPanelPosition;
 import 'agent_config.dart';
+import 'feature_panel.dart';
 import 'terminal_settings.dart';
 
 /// 聚合跨页面的用户设置，包括终端外观、SFTP/Agent 面板位置与尺寸、已发现 Shell
@@ -18,31 +18,36 @@ import 'terminal_settings.dart';
 class AppConfig {
   AppConfig({
     TerminalSettings? terminal,
-    SftpPanelPosition? sftpPosition,
-    this.sftpSize,
     AiPanelPosition? agentPosition,
     this.agentSize,
+    FeaturePanelPosition? featurePanelPosition,
+    this.featurePanelWidth,
+    this.featurePanelHeight,
     List<LocalShellOption>? cachedShells,
     this.agent,
   }) : terminal = terminal ?? TerminalSettings(),
-       sftpPosition = sftpPosition ?? SftpPanelPosition.bottom,
+       featurePanelPosition =
+           featurePanelPosition ?? FeaturePanelPosition.right,
        agentPosition = agentPosition ?? AiPanelPosition.bottom,
        cachedShells = cachedShells ?? const <LocalShellOption>[];
 
   /// 终端字体、主题、光标和壁纸等显示设置。
   TerminalSettings terminal;
 
-  /// SFTP 浏览面板相对终端的停靠边；没有配置时默认停靠底部。
-  SftpPanelPosition sftpPosition;
-
-  /// SFTP 面板沿停靠方向的尺寸；`null` 表示由布局使用默认尺寸。
-  double? sftpSize;
-
   /// Agent 面板的停靠边；没有配置时默认停靠底部。
   AiPanelPosition agentPosition;
 
   /// Agent 面板沿停靠方向的尺寸；`null` 表示使用默认尺寸。
   double? agentSize;
+
+  /// 桌面端功能区（Agent / SFTP 共用）的停靠边；全局设置，默认右侧。
+  FeaturePanelPosition featurePanelPosition;
+
+  /// 功能区停靠右侧时的宽度；`null` 表示使用默认值。
+  double? featurePanelWidth;
+
+  /// 功能区停靠底部时的高度；`null` 表示使用默认值。
+  double? featurePanelHeight;
 
   /// 最近发现的本地 Shell 列表缓存，用于快速构建新终端菜单。
   List<LocalShellOption> cachedShells;
@@ -90,14 +95,15 @@ class AppConfig {
       terminal: TerminalSettings.fromJson(
         json['terminal'] as Map<String, dynamic>?,
       ),
-      sftpPosition: json['sftpPosition'] == 'bottom'
-          ? SftpPanelPosition.bottom
-          : SftpPanelPosition.right,
-      sftpSize: (json['sftpSize'] as num?)?.toDouble(),
       agentPosition: agentPosition == 'right'
           ? AiPanelPosition.right
           : AiPanelPosition.bottom,
       agentSize: (agentSize as num?)?.toDouble(),
+      featurePanelPosition: json['featurePanelPosition'] == 'bottom'
+          ? FeaturePanelPosition.bottom
+          : FeaturePanelPosition.right,
+      featurePanelWidth: (json['featurePanelWidth'] as num?)?.toDouble(),
+      featurePanelHeight: (json['featurePanelHeight'] as num?)?.toDouble(),
       cachedShells: _decodeShells(json['cachedShells']),
       agent: AgentConfig.fromJson(json['agent'] as Map<String, dynamic>?),
     );
@@ -111,14 +117,15 @@ class AppConfig {
 
   Map<String, dynamic> toJson() => {
     'terminal': terminal.toJson(),
-    'sftpPosition': sftpPosition == SftpPanelPosition.bottom
-        ? 'bottom'
-        : 'right',
-    if (sftpSize != null) 'sftpSize': sftpSize,
     'agentPosition': agentPosition == AiPanelPosition.bottom
         ? 'bottom'
         : 'right',
     if (agentSize != null) 'agentSize': agentSize,
+    'featurePanelPosition': featurePanelPosition == FeaturePanelPosition.bottom
+        ? 'bottom'
+        : 'right',
+    if (featurePanelWidth != null) 'featurePanelWidth': featurePanelWidth,
+    if (featurePanelHeight != null) 'featurePanelHeight': featurePanelHeight,
     if (cachedShells.isNotEmpty)
       'cachedShells': cachedShells.map((s) => s.toJson()).toList(),
     if (agent != null) 'agent': agent!.toJson(),
