@@ -1717,9 +1717,32 @@ impl TerminalCore {
     }
 
     pub fn resize(&mut self, columns: usize, rows: usize) {
+        // 处于备用屏（如 vim）时，主屏内容和光标暂存在 `alt_cells` / `alt_cursor_*`
+        // 里（两块屏幕通过交换切换）。先切回主屏，按主屏的规则重排并保留历史，
+        // 再切回备用屏；否则主屏会被当成备用屏直接截断，退出后无论怎么调整宽度
+        // 都无法恢复。
+        if self.using_alt {
+            let main_cursor = (self.alt_cursor_col, self.alt_cursor_row);
+            // `?1049h` 在进入备用屏时保存的光标就是主屏光标；重排会移动它，退出时
+            // `?1049l` 恢复的位置也要跟着移动，否则光标会落在错误的行上。
+            let saved_is_main_cursor =
+                (self.saved_cursor_col, self.saved_cursor_row) == main_cursor;
+            self.use_main_buffer();
+            self.resize_screen(columns, rows);
+            if saved_is_main_cursor {
+                self.saved_cursor_col = self.cursor_col;
+                self.saved_cursor_row = self.cursor_row;
+            }
+            self.use_alt_buffer();
+            return;
+        }
+        self.resize_screen(columns, rows);
+    }
+
+    fn resize_screen(&mut self, columns: usize, rows: usize) {
         let columns = max(columns, 1);
         let rows = max(rows, 1);
-        if columns != self.columns && !self.using_alt {
+        if columns != self.columns {
             self.resize_main_with_reflow(columns, rows);
             return;
         }
@@ -3306,6 +3329,42 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
             terminal.feed(&bytes[split..]);
             assert!(terminal.cursor_row < terminal.rows);
             assert!(terminal.cursor_col <= terminal.columns);
+        }
+    }
+}
+
+#[cfg(test)]
+mod alt_screen_resize_tests {
+    use super::*;
+
+    #[test]
+    fn main_screen_reflows_after_resizing_inside_the_alternate_screen() {
+        let mut terminal = TerminalCore::new(60, 10);
+        terminal.feed(format!("{}\r\n", "x".repeat(50)).as_bytes());
+        terminal.feed(b"\x1b[?1049h");
+        terminal.feed(b"\x1b[1;1Hvim");
+        terminal.resize(30, 10);
+        assert_eq!(terminal.row_text(0), "vim");
+        terminal.resize(60, 10);
+        terminal.feed(b"\x1b[?1049l");
+        assert!(!terminal.using_alt);
+        assert_eq!(terminal.row_text(0), "x".repeat(50));
+    }
+
+    #[test]
+    fn cursor_follows_the_prompt_when_leaving_the_alternate_screen_at_a_new_size() {
+        for (narrow, rows_after) in [(20, 10), (20, 6), (60, 5)] {
+            let mut terminal = TerminalCore::new(60, 10);
+            terminal.feed(format!("{}\r\nprompt$ ", "x".repeat(50)).as_bytes());
+            terminal.feed(b"\x1b[?1049h\x1b[1;1Hvim");
+            terminal.resize(narrow, rows_after);
+            terminal.feed(b"\x1b[?1049l");
+            assert_eq!(
+                terminal.row_text(terminal.cursor_row).trim_end(),
+                "prompt$",
+                "narrow={narrow} rows={rows_after}"
+            );
+            assert_eq!(terminal.cursor_col, "prompt$ ".len());
         }
     }
 }
