@@ -144,6 +144,19 @@ class TransferMenuContent extends StatelessWidget {
   }
 }
 
+/// 仅含任务列表的版本（无标题栏），用于嵌入 SFTP 功能区底部的传输区。
+class TransferListBody extends StatelessWidget {
+  const TransferListBody({super.key, required this.manager});
+
+  final TransferManager manager;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: manager,
+    builder: (_, _) => _TransferMenuListBody(manager: manager),
+  );
+}
+
 class _TransferMenuHeader extends StatelessWidget {
   const _TransferMenuHeader({required this.manager});
 

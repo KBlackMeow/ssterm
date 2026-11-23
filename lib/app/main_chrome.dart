@@ -20,7 +20,6 @@ class _TabBar extends StatefulWidget {
     required this.hasSftp,
     required this.sftpVisible,
     required this.onToggleSftp,
-    this.transferManager,
     required this.agentPanelVisible,
     required this.onToggleAgentPanel,
     required this.canSplit,
@@ -49,7 +48,6 @@ class _TabBar extends StatefulWidget {
   final bool hasSftp;
   final bool sftpVisible;
   final VoidCallback onToggleSftp;
-  final TransferManager? transferManager;
   final bool agentPanelVisible;
   final VoidCallback onToggleAgentPanel;
   final bool canSplit;
@@ -205,16 +203,11 @@ class _TabBarState extends State<_TabBar> with WindowListener {
               onToggle: widget.onToggleAgentPanel,
               tooltip: 'Toggle Agent',
             ),
-            if (widget.hasSftp) ...[
+            if (widget.hasSftp)
               _SftpButton(
                 sftpVisible: widget.sftpVisible,
                 onToggle: widget.onToggleSftp,
               ),
-              if (widget.transferManager != null)
-                RepaintBoundary(
-                  child: _TransferButton(manager: widget.transferManager!),
-                ),
-            ],
             _SplitButton(
               canSplit: widget.canSplit,
               isSplit: widget.isSplit,
@@ -771,7 +764,6 @@ class _PlusMenu extends StatelessWidget {
     required this.configHosts,
     required this.onConnectHost,
   });
-
 
   final ValueChanged<LocalShellOption> onNewLocal;
 

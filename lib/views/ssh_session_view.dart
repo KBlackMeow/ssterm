@@ -3,50 +3,41 @@ import 'package:flutter/material.dart';
 
 import '../models/transfer_task.dart';
 import '../widgets/frosted_glass.dart';
+import '../widgets/transfer_panel.dart';
 import 'sftp_view.dart';
 
-const _kSftpPanelMargin = 8.0;
-
-/// 控制 SFTP 浏览器相对终端的布局方向：停靠右侧或底部；
-/// 对应尺寸由应用配置持久化。
+/// 控制 SFTP 浏览器相对终端的布局方向：停靠右侧或底部。
+/// 桌面端的实际停靠位置由功能区（FeaturePanelHost）统一决定。
 enum SftpPanelPosition { right, bottom }
 
-/// Wraps [child] (terminal or split view) with a floating SFTP overlay panel.
-class SshSessionView extends StatefulWidget {
-  const SshSessionView({
+/// 桌面端功能区里的 SFTP 页面：圆角卡片，内含文件浏览器和底部可折叠的传输区。
+///
+/// 只负责内容；停靠位置、尺寸和显隐由 FeaturePanelHost 管理。
+class SftpPanelCard extends StatefulWidget {
+  const SftpPanelCard({
     super.key,
     required this.sftp,
     required this.host,
     required this.remotePath,
     required this.transferManager,
-    required this.sftpVisible,
-    required this.onToggleSftp,
-    required this.child,
-    this.initialPosition = SftpPanelPosition.bottom,
-    this.initialSize,
-    this.onLayoutChanged,
+    required this.position,
+    required this.onPositionChanged,
+    required this.onClose,
     this.onOpenEditorTab,
-    this.panelBackground,
+    this.background,
   });
 
-  /// Card fill for the SFTP panel. Pass the terminal theme's
-  /// `chromeBackground` so it matches the agent panel; null falls back to
-  /// the (lighter) popup tint.
-  final Color? panelBackground;
+  /// 卡片底色；传终端主题的 `chromeBackground` 使其与 Agent 卡片一致。
+  final Color? background;
   final SftpClient sftp;
   final String host;
   final ValueNotifier<String> remotePath;
   final TransferManager transferManager;
-  final bool sftpVisible;
-  final VoidCallback onToggleSftp;
-  final Widget child;
-  final SftpPanelPosition initialPosition;
-  final double? initialSize;
-  final void Function(SftpPanelPosition position, double? size)?
-  onLayoutChanged;
+  final SftpPanelPosition position;
+  final ValueChanged<SftpPanelPosition> onPositionChanged;
+  final VoidCallback onClose;
 
-  /// Forwarded straight through to the embedded [SftpView] — see its
-  /// doc comment for the contract.
+  /// 原样转发给内部的 [SftpView]。
   final void Function({
     required String path,
     required String initialContent,
@@ -55,220 +46,136 @@ class SshSessionView extends StatefulWidget {
   onOpenEditorTab;
 
   @override
-  State<SshSessionView> createState() => _SshSessionViewState();
+  State<SftpPanelCard> createState() => _SftpPanelCardState();
 }
 
-class _SshSessionViewState extends State<SshSessionView> {
-  static const _kMinSide = 160.0;
-  static const _kMaxFraction = 0.8;
+class _SftpPanelCardState extends State<SftpPanelCard> {
+  static const _kTransferListHeight = 160.0;
 
-  /// Default panel size when the user hasn't dragged the resize handle
-  /// yet (`_customPanelSize == null`). A fixed pixel value rather than
-  /// a fraction of the available width — the old `total * 2/5` default
-  /// meant the panel visibly shrank whenever its host constraints changed.
-  /// A constant size keeps this floating panel stable while other chrome is
-  /// shown or hidden.
-  static const _kDefaultPanelSize = 280.0;
-
-  late SftpPanelPosition _position;
-  double? _customPanelSize;
+  bool _transfersExpanded = false;
+  int _lastActive = 0;
 
   @override
   void initState() {
     super.initState();
-    _position = widget.initialPosition;
-    _customPanelSize = widget.initialSize;
+    _lastActive = widget.transferManager.activeCount;
+    widget.transferManager.addListener(_onTransfersChanged);
   }
 
-  final _sftpKey = GlobalKey();
-
-  double _panelExtent(BoxConstraints constraints) {
-    final total = _position == SftpPanelPosition.right
-        ? constraints.maxWidth
-        : constraints.maxHeight;
-    final maxSide = (total * _kMaxFraction).clamp(_kMinSide, double.infinity);
-    if (_customPanelSize != null) {
-      return _customPanelSize!.clamp(_kMinSide, maxSide);
+  @override
+  void didUpdateWidget(SftpPanelCard old) {
+    super.didUpdateWidget(old);
+    if (old.transferManager != widget.transferManager) {
+      old.transferManager.removeListener(_onTransfersChanged);
+      _lastActive = widget.transferManager.activeCount;
+      widget.transferManager.addListener(_onTransfersChanged);
     }
-    // Still clamped to [_kMinSide, maxSide] — on a genuinely narrow
-    // window/pane the panel still gives way rather than pushing the
-    // terminal off-screen, but that's now a last-resort floor/ceiling
-    // rather than the everyday behavior.
-    return _kDefaultPanelSize.clamp(_kMinSide, maxSide);
+  }
+
+  @override
+  void dispose() {
+    widget.transferManager.removeListener(_onTransfersChanged);
+    super.dispose();
+  }
+
+  /// 有新的活动传输时自动展开传输区。
+  void _onTransfersChanged() {
+    final active = widget.transferManager.activeCount;
+    final started = active > _lastActive;
+    _lastActive = active;
+    if (started && !_transfersExpanded && mounted) {
+      setState(() => _transfersExpanded = true);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final panelSize = _panelExtent(constraints);
-
-        final sftp = SftpView(
-          key: _sftpKey,
-          sftp: widget.sftp,
-          host: widget.host,
-          remotePath: widget.remotePath,
-          transferManager: widget.transferManager,
-          panelPosition: _position,
-          onPanelPositionChanged: (pos) => setState(() {
-            _position = pos;
-            _customPanelSize = null;
-            widget.onLayoutChanged?.call(_position, null);
-          }),
-          onClose: widget.onToggleSftp,
-          onOpenEditorTab: widget.onOpenEditorTab,
-        );
-
-        final panel = _position == SftpPanelPosition.right
-            ? Positioned(
-                top: 0,
-                bottom: 0,
-                right: 0,
-                width: panelSize,
-                child: Offstage(
-                  offstage: !widget.sftpVisible,
-                  child: Row(
-                    children: [
-                      _ResizeHandle(
-                        axis: Axis.horizontal,
-                        onDrag: (d) => setState(() {
-                          final maxSide = constraints.maxWidth * _kMaxFraction;
-                          final current = _customPanelSize ?? panelSize;
-                          _customPanelSize = (current - d).clamp(
-                            _kMinSide,
-                            maxSide,
-                          );
-                          widget.onLayoutChanged?.call(
-                            _position,
-                            _customPanelSize,
-                          );
-                        }),
-                      ),
-                      Expanded(
-                        child: _SftpFloatingChrome(
-                          background: widget.panelBackground,
-                          dockRight: true,
-                          child: sftp,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              )
-            : Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: panelSize,
-                child: Offstage(
-                  offstage: !widget.sftpVisible,
-                  child: Column(
-                    children: [
-                      _ResizeHandle(
-                        axis: Axis.vertical,
-                        onDrag: (d) => setState(() {
-                          final maxSide = constraints.maxHeight * _kMaxFraction;
-                          final current = _customPanelSize ?? panelSize;
-                          _customPanelSize = (current - d).clamp(
-                            _kMinSide,
-                            maxSide,
-                          );
-                          widget.onLayoutChanged?.call(
-                            _position,
-                            _customPanelSize,
-                          );
-                        }),
-                      ),
-                      Expanded(
-                        child: _SftpFloatingChrome(
-                          background: widget.panelBackground,
-                          dockRight: false,
-                          child: sftp,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-
-        return Stack(
-          children: [
-            Positioned.fill(child: widget.child),
-            panel,
-          ],
-        );
-      },
-    );
-  }
-}
-
-/// Rounded, semi-transparent SFTP card over the terminal.
-class _SftpFloatingChrome extends StatelessWidget {
-  const _SftpFloatingChrome({
-    required this.dockRight,
-    required this.child,
-    this.background,
-  });
-
-  final Color? background;
-  final bool dockRight;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final margin = dockRight
-        ? const EdgeInsets.fromLTRB(
-            0,
-            _kSftpPanelMargin,
-            _kSftpPanelMargin,
-            _kSftpPanelMargin,
-          )
-        : const EdgeInsets.fromLTRB(
-            _kSftpPanelMargin,
-            0,
-            _kSftpPanelMargin,
-            _kSftpPanelMargin,
-          );
-
-    // Same fill as the agent panel (terminal chromeBackground) and no extra
-    // backdrop blur, so the two cards read identically.
+    final colors = AppColors.maybeOf(context);
     final panelColor =
-        background ??
-        AppColors.maybeOf(context)?.popup ??
+        widget.background ??
+        colors?.popup ??
         FrostedGlassStyle.panelFillFrosted;
-    return Padding(
-      padding: margin,
-      child: PopupSurface(
-        color: panelColor,
-        radius: FrostedGlassStyle.panelRadius,
-        backdropBlur: 0,
-        child: child,
-      ),
-    );
-  }
-}
+    final dim = colors?.foregroundDim ?? const Color(0xFF8E8E8E);
+    final manager = widget.transferManager;
 
-class _ResizeHandle extends StatelessWidget {
-  const _ResizeHandle({required this.axis, required this.onDrag});
-
-  final Axis axis;
-  final ValueChanged<double> onDrag;
-
-  @override
-  Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: axis == Axis.horizontal
-          ? SystemMouseCursors.resizeColumn
-          : SystemMouseCursors.resizeRow,
-      child: GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onPanUpdate: (d) =>
-            onDrag(axis == Axis.horizontal ? d.delta.dx : d.delta.dy),
-        child: Container(
-          width: axis == Axis.horizontal ? 4 : double.infinity,
-          height: axis == Axis.vertical ? 4 : double.infinity,
-          color: Colors.transparent,
-        ),
+    return PopupSurface(
+      flat: true,
+      color: panelColor,
+      radius: FrostedGlassStyle.panelRadius,
+      backdropBlur: 0,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: SftpView(
+              sftp: widget.sftp,
+              host: widget.host,
+              remotePath: widget.remotePath,
+              transferManager: manager,
+              panelPosition: widget.position,
+              onPanelPositionChanged: widget.onPositionChanged,
+              onClose: widget.onClose,
+              onOpenEditorTab: widget.onOpenEditorTab,
+            ),
+          ),
+          const Divider(height: 1, thickness: 1),
+          ListenableBuilder(
+            listenable: manager,
+            builder: (context, _) {
+              final tasks = manager.tasks;
+              final active = manager.activeCount;
+              final hasDone = tasks.any((t) => !t.isActive);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  InkWell(
+                    onTap: () => setState(
+                      () => _transfersExpanded = !_transfersExpanded,
+                    ),
+                    child: SizedBox(
+                      height: 28,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Row(
+                          children: [
+                            Icon(
+                              _transfersExpanded
+                                  ? Icons.expand_more
+                                  : Icons.chevron_right,
+                              size: 14,
+                              color: dim,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              active > 0
+                                  ? 'Transfers ($active active)'
+                                  : 'Transfers',
+                              style: TextStyle(color: dim, fontSize: 11),
+                            ),
+                            const Spacer(),
+                            if (_transfersExpanded && hasDone)
+                              GestureDetector(
+                                onTap: manager.clearDone,
+                                child: Text(
+                                  'Clear done',
+                                  style: TextStyle(color: dim, fontSize: 10),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (_transfersExpanded)
+                    SizedBox(
+                      height: _kTransferListHeight,
+                      child: TransferListBody(manager: manager),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
       ),
     );
   }

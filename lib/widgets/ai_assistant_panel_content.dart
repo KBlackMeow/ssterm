@@ -44,6 +44,7 @@ class _AiPanelContent extends StatelessWidget {
     required this.onNewSession,
     required this.onContinueSession,
     this.onPositionToggle,
+    this.flat = false,
   });
 
   final bool busy;
@@ -164,6 +165,9 @@ class _AiPanelContent extends StatelessWidget {
   /// layout).
   final VoidCallback? onPositionToggle;
 
+  /// 嵌入桌面功能区时为 true：不画卡片描边和阴影。
+  final bool flat;
+
   /// `true` when the input bar should show the red "Stop" button — i.e.
   /// genuinely busy AND not just paused on a pending question.  See
   /// [hasPendingQuestion] doc for why the two must be distinguished.  The
@@ -191,6 +195,7 @@ class _AiPanelContent extends StatelessWidget {
     final surfaceColor = terminalBackground ?? popupColor;
 
     return PopupSurface(
+      flat: flat,
       color: surfaceColor,
       // Match SFTP's rounded, frosted-glass card look — same radius constant
       // as `_SftpFloatingChrome` so both panels read as siblings.
@@ -259,20 +264,10 @@ class _AiPanelContent extends StatelessWidget {
                     ),
                   ),
           ),
-          // Input bar — text field + auto-execute toggle + send/stop button
+          // Input bar — text field + auto-execute toggle + send/stop button.
+          // 与聊天区同属一张卡片：不单独着色，也不画分隔线，视觉上是一个整体。
           Container(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-            decoration: BoxDecoration(
-              color: popupColor,
-              border: Border(
-                top: BorderSide(
-                  color:
-                      (AppColors.maybeOf(context)?.foregroundDim ??
-                              _kFgInactive)
-                          .withValues(alpha: 0.15),
-                ),
-              ),
-            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -933,9 +928,8 @@ class _AiPanelContent extends StatelessWidget {
                         padding: EdgeInsets.zero,
                         color: const Color(0xFFFF6E67),
                         icon: const Icon(Icons.copy_rounded),
-                        onPressed: () => Clipboard.setData(
-                          ClipboardData(text: msg.error!),
-                        ),
+                        onPressed: () =>
+                            Clipboard.setData(ClipboardData(text: msg.error!)),
                       ),
                     ],
                   )

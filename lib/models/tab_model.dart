@@ -11,6 +11,7 @@ import '../services/port_forward_service.dart';
 import '../services/rust_terminal_core.dart';
 import '../services/rust_terminal_bridge.dart';
 import '../views/file_editor_view.dart';
+import 'feature_panel.dart';
 import 'ssh_host.dart';
 import 'transfer_task.dart';
 
@@ -116,11 +117,24 @@ class AppTab {
   /// the hard retry ceiling in `_reconnectTab`.
   int reconnectAttempt = 0;
 
-  /// 当前标签是否显示 SFTP 面板。
-  bool sftpPanelVisible = false;
+  /// 当前标签功能区正在显示的功能；`null` 表示功能区收起。仅保存在内存中。
+  FeaturePanel? activePanel;
 
-  /// 当前标签是否显示 Agent 面板。
-  bool agentPanelVisible = false;
+  /// 当前标签是否显示 SFTP 面板。设为 true 会切换掉其它功能。
+  bool get sftpPanelVisible => activePanel == FeaturePanel.sftp;
+  set sftpPanelVisible(bool v) => _setPanel(FeaturePanel.sftp, v);
+
+  /// 当前标签是否显示 Agent 面板。设为 true 会切换掉其它功能。
+  bool get agentPanelVisible => activePanel == FeaturePanel.agent;
+  set agentPanelVisible(bool v) => _setPanel(FeaturePanel.agent, v);
+
+  void _setPanel(FeaturePanel panel, bool visible) {
+    if (visible) {
+      activePanel = panel;
+    } else if (activePanel == panel) {
+      activePanel = null;
+    }
+  }
 
   /// Agent 后台命令的工作目录；成功命令返回的新 cwd 会更新此值。
   String? agentCwd;
