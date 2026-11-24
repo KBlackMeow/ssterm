@@ -11,6 +11,7 @@ import '../services/port_forward_service.dart';
 import '../services/rust_terminal_core.dart';
 import '../services/rust_terminal_bridge.dart';
 import '../views/file_editor_view.dart';
+import '../views/sftp_view.dart' show SftpViewState;
 import 'feature_panel.dart';
 import 'ssh_host.dart';
 import 'transfer_task.dart';
@@ -158,6 +159,9 @@ class AppTab {
 
   /// 当前 SSH 标签的上传/下载队列；本地或轻量标签中为空。
   TransferManager? transferManager;
+
+  /// 桌面端 SFTP 页面的状态入口；打开 SFTP 面板时用它先刷新目录。
+  final sftpViewKey = GlobalKey<SftpViewState>();
 
   // ── Editor-tab-only state (AppTabKind.editor) ────────────────────────────
   // Populated only when `kind == AppTabKind.editor`. Kept as a separate,
