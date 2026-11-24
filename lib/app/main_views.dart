@@ -117,10 +117,11 @@ abstract class _TerminalHomeViewMethods extends _TerminalHomeSshMethods {
                   _tabs[_active].sftpPanelVisible,
               onToggleSftp: () {
                 if (_tabs.isNotEmpty && _active < _tabs.length) {
-                  setState(
-                    () => _tabs[_active].sftpPanelVisible =
-                        !_tabs[_active].sftpPanelVisible,
-                  );
+                  final tab = _tabs[_active];
+                  final opening = !tab.sftpPanelVisible;
+                  setState(() => tab.sftpPanelVisible = opening);
+                  // 打开（含从 Agent 切换过来）时先刷新一次目录。
+                  if (opening) tab.sftpViewKey.currentState?.refresh();
                 }
               },
               canSplit: _activeTabCanSplit,
@@ -416,6 +417,7 @@ abstract class _TerminalHomeViewMethods extends _TerminalHomeSshMethods {
               remotePath: tab.remotePath!,
               transferManager: tab.transferManager!,
               background: _displayTerminalSettings.chromeBackground,
+              sftpViewKey: tab.sftpViewKey,
               position: position == FeaturePanelPosition.right
                   ? SftpPanelPosition.right
                   : SftpPanelPosition.bottom,

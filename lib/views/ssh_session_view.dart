@@ -25,7 +25,11 @@ class SftpPanelCard extends StatefulWidget {
     required this.onClose,
     this.onOpenEditorTab,
     this.background,
+    this.sftpViewKey,
   });
+
+  /// 内部 [SftpView] 的 key，供外部在显示时触发刷新。
+  final GlobalKey<SftpViewState>? sftpViewKey;
 
   /// 卡片底色；传终端主题的 `chromeBackground` 使其与 Agent 卡片一致。
   final Color? background;
@@ -108,6 +112,7 @@ class _SftpPanelCardState extends State<SftpPanelCard> {
         children: [
           Expanded(
             child: SftpView(
+              key: widget.sftpViewKey,
               sftp: widget.sftp,
               host: widget.host,
               remotePath: widget.remotePath,
