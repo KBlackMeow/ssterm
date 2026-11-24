@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:io' show stdout, Directory, Platform;
 
 import 'package:flutter/material.dart';
@@ -419,6 +420,8 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
       // skipped on the cancel path (gen != _generation returns before it),
       // which would otherwise leave the card frozen at "运行中" forever.
       for (final message in _messages) {
+        // 被取消的回复不会再收到完成事件，等待圆点要在这里停掉。
+        message.streaming = false;
         if (message.isSystem && message.commandRunning == true) {
           message.commandRunning = false;
           message.commandExitCode = null;

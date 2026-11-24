@@ -15,6 +15,10 @@ class _ChatMessage {
   String text;
   String? reasoning;
   int? reasoningTokenCount;
+
+  /// True from the moment the model response starts until it completes, is
+  /// discarded or the run ends; drives the waiting indicator.
+  bool streaming = false;
   bool? hasExactReasoningTokenCount;
   final bool isUser;
   final bool isSystem;

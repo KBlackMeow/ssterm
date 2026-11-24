@@ -112,7 +112,7 @@ class _DangerProposalCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(4),
             ),
             padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-            child: SelectableText(
+            child: Text(
               p.command,
               style: TextStyle(
                 color: fg,

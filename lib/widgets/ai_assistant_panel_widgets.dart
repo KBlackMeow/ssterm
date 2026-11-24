@@ -132,6 +132,66 @@ class _PositionToggle extends StatelessWidget {
 
 // ── Reasoning section (collapsible thinking block) ──────────────────────────
 
+/// Three pulsing dots shown after the avatar while the agent waits for the
+/// model's first reasoning/text; disappears once the token count appears.
+class _WaitingDots extends StatefulWidget {
+  const _WaitingDots();
+
+  @override
+  State<_WaitingDots> createState() => _WaitingDotsState();
+}
+
+class _WaitingDotsState extends State<_WaitingDots>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1200),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dim = AppColors.maybeOf(context)?.foregroundDim ?? _kFgInactive;
+    return SizedBox(
+      height: 24,
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < 3; i++)
+              Container(
+                width: 5,
+                height: 5,
+                margin: const EdgeInsets.only(right: 4),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: dim.withValues(
+                    alpha:
+                        0.25 +
+                        0.65 *
+                            (0.5 +
+                                0.5 *
+                                    math.sin(
+                                      (_controller.value - i * 0.18) *
+                                          2 *
+                                          math.pi,
+                                    )),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _ReasoningSection extends StatefulWidget {
   final String reasoning;
   final int? tokenCount;
@@ -350,7 +410,7 @@ class _CommandResultCardState extends State<_CommandResultCard> {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      SelectableText(
+                      Text(
                         text,
                         maxLines: collapsed ? _kCommandCollapsedLines : null,
                         style: commandStyle,
@@ -382,7 +442,7 @@ class _CommandResultCardState extends State<_CommandResultCard> {
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-              child: SelectableText(
+              child: Text(
                 '执行目的：$displayPurpose',
                 style: TextStyle(color: dim, fontSize: 11, height: 1.35),
               ),
@@ -395,7 +455,7 @@ class _CommandResultCardState extends State<_CommandResultCard> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (showAll)
-                      SelectableText(visible, style: outputStyle)
+                      Text(visible, style: outputStyle)
                     else
                       for (final line in tail)
                         Text(
@@ -569,7 +629,7 @@ class _ToolOutputCardState extends State<_ToolOutputCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SelectableText(
+                  Text(
                     data.isError && data.body.isEmpty
                         ? data.content
                         : (data.body.isEmpty ? data.title : visible),
@@ -782,10 +842,11 @@ class _AiCodeBlockState extends State<_AiCodeBlock> {
                 ],
               ),
             ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
+          // 不用横向滚动：嵌套的滚动容器会打断聊天区 SelectionArea 的拖选，
+          // 长行改为自动换行。
+          Padding(
             padding: EdgeInsets.fromLTRB(12, showHeader ? 0 : 8, 12, 8),
-            child: SelectableText(
+            child: Text(
               code,
               style: TextStyle(
                 fontFamily: 'JetBrainsMono',

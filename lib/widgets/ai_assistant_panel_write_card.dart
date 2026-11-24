@@ -165,7 +165,7 @@ class _WriteProposalCardState extends State<_WriteProposalCard> {
               ),
               padding: const EdgeInsets.all(8),
               child: SingleChildScrollView(
-                child: SelectableText(
+                child: Text(
                   p.content,
                   style: TextStyle(
                     color: fg,
