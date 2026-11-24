@@ -119,7 +119,7 @@ class PopupSurface extends StatelessWidget {
 
   final Widget child;
 
-  /// 为 true 时不画描边和阴影，使表面与周围同色区域无缝衔接（如桌面功能区）。
+  /// 为 true 时只保留描边、不画阴影，用于嵌入式的桌面功能区卡片。
   final bool flat;
 
   /// Explicit fill override. If null, uses [AppColors.popup] from context,
@@ -179,7 +179,7 @@ class PopupSurface extends StatelessWidget {
       decoration: BoxDecoration(
         color: fill,
         borderRadius: br,
-        border: flat ? null : Border.all(color: _border, width: 1),
+        border: Border.all(color: _border, width: 1),
         boxShadow: flat ? null : const [_shadow],
       ),
       child: ClipRRect(borderRadius: br, child: content),
