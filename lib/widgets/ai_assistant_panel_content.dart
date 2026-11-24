@@ -934,6 +934,10 @@ class _AiPanelContent extends StatelessWidget {
                     ],
                   )
                 else ...[
+                  if (msg.streaming &&
+                      msg.reasoningTokenCount == null &&
+                      msg.text.isEmpty)
+                    const _WaitingDots(),
                   if (msg.reasoning != null)
                     _ReasoningSection(
                       reasoning: msg.reasoning!,
@@ -1316,7 +1320,7 @@ class _ToolCallCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 2),
-                  SelectableText(
+                  Text(
                     'id: ${call.id}',
                     style: TextStyle(
                       fontSize: 10,
@@ -1325,7 +1329,7 @@ class _ToolCallCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 5),
-                  SelectableText(
+                  Text(
                     data.formattedArgumentsFor(call),
                     style: TextStyle(
                       fontSize: 11,
@@ -1423,7 +1427,7 @@ class _McpResultCardState extends State<_McpResultCard> {
                         child: _buildContentBlock(block, dim, fg),
                       )
                   else
-                    SelectableText(
+                    Text(
                       preview,
                       style: TextStyle(
                         fontSize: 12,
@@ -1497,7 +1501,7 @@ class _McpResultCardState extends State<_McpResultCard> {
   Widget _buildContentBlock(McpContentBlock block, Color dim, Color fg) {
     switch (block.type) {
       case 'text':
-        return SelectableText(
+        return Text(
           block.text ?? '',
           style: TextStyle(fontSize: 12, color: fg, fontFamily: 'monospace'),
         );

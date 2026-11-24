@@ -168,7 +168,7 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
         case AgentResponseStarted():
           revision++;
           scheduled = false;
-          response = _ChatMessage.ai(text: '');
+          response = _ChatMessage.ai(text: '')..streaming = true;
           setState(() {
             _agentLoopStatus = null;
             _messages.add(response!);
@@ -192,6 +192,7 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
           revision++;
           if (response != null) {
             setState(() {
+              response!.streaming = false;
               _renderAgentReply(response!, reply);
               response!.text = displayText;
               if (reply.toolCalls.isNotEmpty) {
@@ -231,6 +232,9 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
           });
         case AgentRunFailed(:final message):
           revision++;
+          for (final m in _messages) {
+            m.streaming = false;
+          }
           setState(
             () => _messages.add(
               _ChatMessage.ai(text: '', error: 'Agent error: $message'),
@@ -238,6 +242,13 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
           );
         case AgentRunEnded():
           revision++;
+          if (_messages.any((m) => m.streaming)) {
+            setState(() {
+              for (final m in _messages) {
+                m.streaming = false;
+              }
+            });
+          }
         case AgentRunStarted():
         case AgentToolStarted():
         case AgentToolCompleted():

@@ -463,7 +463,7 @@ should not be written
         final command = tester.getRect(
           find.byWidgetPredicate(
             (widget) =>
-                widget is SelectableText &&
+                widget is Text &&
                 (widget.data?.startsWith(r'$ printf') ?? false),
           ),
         );
