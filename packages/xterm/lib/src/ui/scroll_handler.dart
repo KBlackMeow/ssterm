@@ -224,11 +224,13 @@ class _TerminalScrollGestureHandlerState
         _pointerDown = true;
       },
       onPointerMove: (event) {
-        // A normal drag is the scroll gesture for alternate-buffer programs
-        // such as less when mouse reporting is disabled. Pointer-signal and
-        // trackpad events are handled above; this covers touchscreen/mouse
-        // drags used by Flutter's test and desktop input backends.
-        if (_pointerDown && widget.simulateScroll && !_mouseMode.reportScroll) {
+        // A touch drag is the scroll gesture for alternate-buffer programs
+        // such as less when mouse reporting is disabled. Wheel and trackpad
+        // events are handled above, and a mouse drag selects text.
+        if (_pointerDown &&
+            event.kind != PointerDeviceKind.mouse &&
+            widget.simulateScroll &&
+            !_mouseMode.reportScroll) {
           _handleTrackpad(-event.delta.dy);
         }
         _lastPointerPosition = event.localPosition;

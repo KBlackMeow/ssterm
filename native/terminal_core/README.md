@@ -45,7 +45,8 @@ styles, and packed row snapshots.
 
 This ABI supports the common terminal data path: printable UTF-8, C0 controls,
 cursor/erase/character and line-edit CSI, scrolling regions, standard SGR
-attributes and colors, OSC title/cwd, common shell capability probes, DEC
+attributes and colors, OSC title/cwd, OSC 52 clipboard writes (never reads),
+common shell capability probes, DEC
 alternate buffers and input modes, cells, and bounded scrollback. Selection and
 painting intentionally stay in Flutter; session byte parsing and screen state
 do not.

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -84,8 +85,20 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
 
   Timer? _autoScrollTimer;
 
-  /// The mouse button currently held down, for motion-event tracking.
+  /// The mouse button whose press the program received, with the pointer
+  /// holding it and the cell last reported for it. Null once released.
   TerminalMouseButton? _heldButton;
+  int? _heldPointer;
+  CellOffset? _reportedCell;
+
+  /// True when the program was given the latest mouse press, which leaves it the
+  /// whole gesture: the terminal neither selects nor reports it again. Taps are
+  /// recognized late, so this lasts until the next press.
+  var _isProgramGesture = false;
+
+  /// True when the latest mouse press asked for the terminal to handle it
+  /// although the program uses the mouse.
+  var _isProgramBypassed = false;
 
   /// The address under a press that is meant to open it. Such a press is not
   /// reported to the terminal, and neither is its release.
@@ -126,14 +139,35 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
     );
   }
 
-  // ── raw pointer tracking for motion events ────────────────────────────────
+  // ── mouse reporting ───────────────────────────────────────────────────────
+
+  // A mouse is reported from its raw events. Gesture recognizers report a press
+  // late and drop the release of a press that turns into a drag.
 
   void _onPointerDown(PointerDownEvent event) {
-    _heldButton = _deviceButtonToTerminal(event.buttons);
+    final button = _deviceButtonToTerminal(event.buttons);
+    final isMouse = event.kind == PointerDeviceKind.mouse;
     // Decided here, before the tap clears the selection.
-    _pressedLink = _heldButton == TerminalMouseButton.left
-        ? _linkToOpen(event.position)
-        : null;
+    _pressedLink =
+        button == TerminalMouseButton.left ? _linkToOpen(event.position) : null;
+    _isProgramGesture = false;
+    _isProgramBypassed = isMouse && _isBypassModifierPressed;
+    if (!isMouse || button == null || _pressedLink != null) return;
+    // Without drags the program cannot select, so the terminal still does.
+    if (!_shouldSendTapEvent ||
+        !widget.terminalController.shouldSendPointerInput(PointerInput.drag)) {
+      return;
+    }
+    if (!_report(button, TerminalMouseButtonState.down, event.position)) return;
+
+    _isProgramGesture = true;
+    _heldButton = button;
+    _heldPointer = event.pointer;
+    _reportedCell = _cellAt(event.position);
+    if (button == TerminalMouseButton.left &&
+        widget.terminalController.selection != null) {
+      widget.terminalController.clearSelection();
+    }
   }
 
   String? _linkToOpen(Offset globalPosition) {
@@ -144,36 +178,60 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
     return wanted ? terminalView.linkAt(globalPosition)?.url : null;
   }
 
-  void _onPointerUp(PointerUpEvent event) {
-    _heldButton = null;
-  }
+  void _onPointerUp(PointerUpEvent event) => _release(event);
 
-  void _onPointerCancel(PointerCancelEvent event) {
+  void _onPointerCancel(PointerCancelEvent event) => _release(event);
+
+  void _release(PointerEvent event) {
+    final button = _heldButton;
+    if (button == null || event.pointer != _heldPointer) return;
     _heldButton = null;
+    _heldPointer = null;
+    _report(button, TerminalMouseButtonState.up, event.position);
   }
 
   /// Fired while a button is held and the pointer moves (?1002h / ?1003h).
   void _onPointerMove(PointerMoveEvent event) {
-    final mode = widget.terminalView.widget.terminal.mouseMode;
-    if (mode != MouseMode.upDownScrollDrag &&
-        mode != MouseMode.upDownScrollMove) {
-      return;
-    }
-    if (!widget.terminalController.shouldSendPointerInput(PointerInput.drag)) {
-      return;
-    }
-    final btn = _heldButton;
-    if (btn == null || _pressedLink != null) return;
-    renderTerminal.mouseEvent(
-      btn,
+    final button = _heldButton;
+    if (button == null || event.pointer != _heldPointer) return;
+    final cell = _cellAt(event.position);
+    if (cell == _reportedCell) return;
+    _reportedCell = cell;
+    _report(
+      button,
       TerminalMouseButtonState.down,
-      renderTerminal.globalToLocal(event.position),
-      shift: HardwareKeyboard.instance.isShiftPressed,
-      alt: HardwareKeyboard.instance.isAltPressed,
-      ctrl: HardwareKeyboard.instance.isControlPressed,
+      event.position,
       motion: true,
     );
   }
+
+  CellOffset _cellAt(Offset globalPosition) =>
+      renderTerminal.getCellOffset(_terminalLocal(globalPosition));
+
+  /// Returns false if the program does not want this event.
+  bool _report(
+    TerminalMouseButton button,
+    TerminalMouseButtonState state,
+    Offset globalPosition, {
+    bool motion = false,
+  }) {
+    return renderTerminal.mouseEvent(
+      button,
+      state,
+      _terminalLocal(globalPosition),
+      shift: HardwareKeyboard.instance.isShiftPressed,
+      alt: HardwareKeyboard.instance.isAltPressed,
+      ctrl: HardwareKeyboard.instance.isControlPressed,
+      motion: motion,
+    );
+  }
+
+  /// Shift, or Option on macOS, keeps the mouse for selecting text and opening
+  /// the context menu, as in other terminals.
+  static bool get _isBypassModifierPressed =>
+      HardwareKeyboard.instance.isShiftPressed ||
+      (defaultTargetPlatform == TargetPlatform.macOS &&
+          HardwareKeyboard.instance.isAltPressed);
 
   /// Fired when the pointer moves without any button held (?1003h only).
   void _onPointerHover(PointerHoverEvent event) {
@@ -203,6 +261,7 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
 
   bool get _shouldSendTapEvent =>
       !widget.readOnly &&
+      !_isProgramBypassed &&
       widget.terminalController.shouldSendPointerInput(PointerInput.tap);
 
   void _tapDown(
@@ -211,8 +270,8 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
     TerminalMouseButton button, {
     bool forceCallback = false,
   }) {
-    var handled = false;
-    if (_shouldSendTapEvent) {
+    var handled = _isProgramGesture;
+    if (!handled && _shouldSendTapEvent) {
       handled = renderTerminal.mouseEvent(
         button,
         TerminalMouseButtonState.down,
@@ -233,8 +292,8 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
     TerminalMouseButton button, {
     bool forceCallback = false,
   }) {
-    var handled = false;
-    if (_shouldSendTapEvent) {
+    var handled = _isProgramGesture;
+    if (!handled && _shouldSendTapEvent) {
       handled = renderTerminal.mouseEvent(
         button,
         TerminalMouseButtonState.up,
@@ -287,7 +346,7 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   }
 
   void onDoubleTapDown(TapDownDetails details) {
-    if (_pressedLink != null) return;
+    if (_pressedLink != null || _isProgramGesture) return;
     renderTerminal.selectWord(_terminalLocal(details.globalPosition));
   }
 
@@ -306,6 +365,7 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   // ── drag / selection ──────────────────────────────────────────────────────
 
   void onDragStart(DragStartDetails details) {
+    if (_isProgramGesture) return;
     _lastDragGlobalPosition = details.globalPosition;
     final local = _terminalLocal(details.globalPosition);
     final start = renderTerminal.getCellOffset(local);
@@ -320,6 +380,7 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   }
 
   void onDragUpdate(DragUpdateDetails details) {
+    if (_isProgramGesture) return;
     _lastDragGlobalPosition = details.globalPosition;
     _updateDragSelection();
     _updateAutoScroll(_terminalLocal(_lastDragGlobalPosition!));

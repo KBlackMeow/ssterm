@@ -321,6 +321,13 @@ class RustTerminalCore {
         .lookupFunction<_TakeResponseNative, _TakeResponseDart>(
           'ssterm_terminal_take_response',
         );
+    // An older bundled library has no clipboard support.
+    if (_library.providesSymbol('ssterm_terminal_take_clipboard')) {
+      _takeClipboard = _library
+          .lookupFunction<_TakeResponseNative, _TakeResponseDart>(
+            'ssterm_terminal_take_clipboard',
+          );
+    }
     _setBackgroundRgb = _library
         .lookupFunction<_SetBackgroundRgbNative, _SetBackgroundRgbDart>(
           'ssterm_terminal_set_background_rgb',
@@ -351,6 +358,7 @@ class RustTerminalCore {
   _IncrementalRenderSnapshotDart? _incrementalRenderSnapshot;
   late final _HistorySnapshotDart _historySnapshot;
   late final _TakeResponseDart _takeResponse;
+  _TakeResponseDart? _takeClipboard;
   late final _SetBackgroundRgbDart _setBackgroundRgb;
   late final _SetForegroundRgbDart _setForegroundRgb;
   late final _StringValueDart _title;
@@ -538,6 +546,24 @@ class RustTerminalCore {
       required = _takeResponse(_handle, _responseBuffer, _responseCapacity);
     }
     return Uint8List.fromList(_responseBuffer.asTypedList(required));
+  }
+
+  /// The base64 text of a clipboard write requested since the last call, or
+  /// nothing.
+  Uint8List takeClipboard() {
+    _ensureOpen();
+    final take = _takeClipboard;
+    if (take == null) return Uint8List(0);
+    final required = take(_handle, nullptr.cast<Uint8>(), 0);
+    if (required == 0) return Uint8List(0);
+    // Clipboard writes are rare and can be large, so no buffer is retained.
+    final buffer = calloc<Uint8>(required);
+    try {
+      take(_handle, buffer, required);
+      return Uint8List.fromList(buffer.asTypedList(required));
+    } finally {
+      calloc.free(buffer);
+    }
   }
 
   String get title {

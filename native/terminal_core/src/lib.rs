@@ -167,6 +167,8 @@ pub struct TerminalCore {
     g1_dec_graphics: bool,
     use_g1_charset: bool,
     response: Vec<u8>,
+    // Base64 text a program asked to place on the host clipboard (OSC 52).
+    clipboard: Vec<u8>,
     background_rgb: u32,
     foreground_rgb: u32,
     width_legacy: bool,
@@ -249,6 +251,7 @@ impl TerminalCore {
             g1_dec_graphics: false,
             use_g1_charset: false,
             response: Vec::with_capacity(128),
+            clipboard: Vec::new(),
             background_rgb: 0x1e1e1e,
             foreground_rgb: 0xcccccc,
             width_legacy: false,
@@ -1133,6 +1136,7 @@ impl TerminalCore {
         self.alt_screen_head = 0;
         self.using_alt = false;
         self.response.clear();
+        self.clipboard.clear();
         self.osc.clear();
         self.dcs.clear();
         self.utf8.clear();
@@ -1257,6 +1261,8 @@ impl TerminalCore {
 
     fn finish_osc(&mut self, terminator: u8) {
         let data = std::mem::take(&mut self.osc);
+        // The parser stops collecting at the limit, so this may be incomplete.
+        let truncated = data.len() >= MAX_STRING_BYTES;
         let Ok(text) = std::str::from_utf8(&data) else {
             return;
         };
@@ -1310,6 +1316,7 @@ impl TerminalCore {
                     self.response.extend_from_slice(b"\x1b\\");
                 }
             }
+            "52" if !truncated => self.request_clipboard_write(value),
             "1337" if value == "Capabilities" => {
                 self.response
                     .extend_from_slice(b"\x1b]1337;Capabilities=T3MSc6Ts2B");
@@ -1320,6 +1327,21 @@ impl TerminalCore {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Handles `OSC 52 ; targets ; base64`. Only writes to the clipboard are
+    /// honoured: answering the `?` query would hand the host's clipboard to
+    /// whatever program is running, possibly on a remote machine.
+    fn request_clipboard_write(&mut self, value: &str) {
+        let Some((targets, data)) = value.split_once(';') else {
+            return;
+        };
+        // No targets means the clipboard; `p` alone is the X11 primary
+        // selection, which should not replace the clipboard.
+        let wants_clipboard = targets.is_empty() || targets.contains(['c', 's']);
+        if wants_clipboard && !data.is_empty() && data != "?" {
+            self.clipboard = data.as_bytes().to_vec();
         }
     }
 
@@ -2266,6 +2288,28 @@ pub unsafe extern "C" fn ssterm_terminal_take_response(
     terminal.response.clear();
     required
 }
+/// # Safety
+///
+/// `terminal` must be null or a live terminal from this library. When non-null,
+/// `destination` must reference writable `destination_capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ssterm_terminal_take_clipboard(
+    terminal: *mut TerminalCore,
+    destination: *mut u8,
+    destination_capacity: usize,
+) -> usize {
+    let Some(terminal) = terminal.as_mut() else {
+        return 0;
+    };
+    let required = terminal.clipboard.len();
+    if required == 0 || destination.is_null() || destination_capacity < required {
+        return required;
+    }
+    std::ptr::copy_nonoverlapping(terminal.clipboard.as_ptr(), destination, required);
+    terminal.clipboard = Vec::new();
+    required
+}
+
 #[no_mangle]
 /// # Safety
 ///
@@ -3393,6 +3437,53 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
             assert!(terminal.cursor_row < terminal.rows);
             assert!(terminal.cursor_col <= terminal.columns);
         }
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::*;
+
+    fn clipboard(terminal: &mut TerminalCore) -> Vec<u8> {
+        let mut destination = vec![0; MAX_STRING_BYTES];
+        let length = unsafe {
+            ssterm_terminal_take_clipboard(terminal, destination.as_mut_ptr(), destination.len())
+        };
+        destination.truncate(length);
+        destination
+    }
+
+    #[test]
+    fn osc52_writes_are_handed_to_the_host_once() {
+        for stream in [
+            "\x1b]52;c;aGVsbG8=\x07",
+            "\x1b]52;;aGVsbG8=\x1b\\",
+            "\x1b]52;s0;aGVsbG8=\x07",
+        ] {
+            let mut terminal = TerminalCore::new(10, 2);
+            for byte in stream.bytes() {
+                terminal.feed(&[byte]);
+            }
+            assert_eq!(clipboard(&mut terminal), b"aGVsbG8=", "{stream:?}");
+            assert!(clipboard(&mut terminal).is_empty());
+            assert!(terminal.response.is_empty());
+        }
+    }
+
+    #[test]
+    fn osc52_never_reads_clears_or_targets_the_primary_selection() {
+        let mut terminal = TerminalCore::new(10, 2);
+        terminal.feed(b"\x1b]52;c;?\x07\x1b]52;c;\x07\x1b]52;p;aGVsbG8=\x07");
+        assert!(clipboard(&mut terminal).is_empty());
+        assert!(terminal.response.is_empty());
+    }
+
+    #[test]
+    fn osc52_longer_than_the_string_limit_is_dropped_whole() {
+        let mut terminal = TerminalCore::new(10, 2);
+        let stream = format!("\x1b]52;c;{}\x07", "QUFB".repeat(MAX_STRING_BYTES / 4));
+        terminal.feed(stream.as_bytes());
+        assert!(clipboard(&mut terminal).is_empty());
     }
 }
 

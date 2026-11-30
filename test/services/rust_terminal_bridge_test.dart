@@ -76,6 +76,50 @@ void main() {
   );
 
   test(
+    'programs write the clipboard through OSC 52 but cannot read it',
+    () {
+      final written = <String>[];
+      final responses = <int>[];
+      var reads = 0;
+      final terminal = Terminal()
+        ..resize(10, 4)
+        ..onClipboardWrite = written.add
+        ..onClipboardRead = () => reads++;
+      final core = RustTerminalCore.open(
+        columns: 10,
+        rows: 4,
+        libraryPath: path,
+      );
+      final bridge = RustTerminalBridge(
+        core: core,
+        terminal: terminal,
+        onResponseBytes: responses.addAll,
+      );
+      try {
+        final copied = '中文 copied\n' * 200;
+        final sequence = utf8.encode(
+          '\x1b]52;c;${base64.encode(utf8.encode(copied))}\x07',
+        );
+        bridge.write(sequence.sublist(0, 20));
+        expect(written, isEmpty);
+        bridge.write(sequence.sublist(20));
+        expect(written, [copied]);
+
+        bridge.write(utf8.encode('\x1b]52;c;not base64!\x07'));
+        bridge.write(utf8.encode('\x1b]52;c;/w==\x07'));
+        bridge.write(utf8.encode('\x1b]52;c;?\x07text'));
+        expect(written, [copied]);
+        expect(reads, 0);
+        expect(responses, isEmpty);
+      } finally {
+        bridge.close();
+        core.close();
+      }
+    },
+    skip: available ? false : 'run cargo build --release before this ABI test',
+  );
+
+  test(
     'bridge matches full rebuild for every split of a synchronized redraw',
     () {
       final bytes = utf8.encode(

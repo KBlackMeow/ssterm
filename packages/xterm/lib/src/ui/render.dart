@@ -506,11 +506,13 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     bool ctrl = false,
     bool motion = false,
   }) {
-    final position = getCellOffset(offset);
+    final cell = getCellOffset(offset);
+    // Programs count rows from the top of the screen, below any history.
+    final row = cell.y - _terminal.buffer.scrollBack;
     return _terminal.mouseInput(
       button,
       buttonState,
-      position,
+      CellOffset(cell.x, row.clamp(0, _terminal.viewHeight - 1)),
       shift: shift,
       alt: alt,
       ctrl: ctrl,

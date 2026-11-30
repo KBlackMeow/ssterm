@@ -50,7 +50,7 @@ abstract class _TerminalHomeLocalMethods extends State<TerminalHome> {
     // Every terminal shares the process-wide policy instance so width
     // settings apply to live sessions without recreating them.
     applyTerminalWidthSettings(_config.terminal);
-    return Terminal(
+    final terminal = Terminal(
       maxLines: 5000,
       platform: detectTerminalHostPlatform(),
       reflowEnabled: reflowEnabled,
@@ -60,6 +60,11 @@ abstract class _TerminalHomeLocalMethods extends State<TerminalHome> {
             _config.terminal.resolveTheme().background.toARGB32() & 0xffffff,
       ),
     );
+    // Programs such as Claude Code copy over SSH this way (OSC 52).
+    terminal.onClipboardWrite = (text) {
+      unawaited(Clipboard.setData(ClipboardData(text: text)));
+    };
+    return terminal;
   }
 
   RustTerminalCore _openRustTerminalCore({

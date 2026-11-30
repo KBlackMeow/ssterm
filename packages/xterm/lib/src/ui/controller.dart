@@ -15,7 +15,8 @@ import 'package:xterm/src/utils/circular_buffer.dart';
 class TerminalController with ChangeNotifier {
   TerminalController({
     SelectionMode selectionMode = SelectionMode.line,
-    PointerInputs pointerInputs = const PointerInputs({PointerInput.tap}),
+    PointerInputs pointerInputs =
+        const PointerInputs({PointerInput.tap, PointerInput.drag}),
     bool suspendPointerInput = false,
   })  : _selectionMode = selectionMode,
         _pointerInputs = pointerInputs,

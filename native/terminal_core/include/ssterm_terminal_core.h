@@ -61,6 +61,13 @@ size_t ssterm_terminal_take_response(
     SstermTerminalCore *terminal, uint8_t *destination,
     size_t destination_capacity);
 
+// Hands over the base64 text of the latest OSC 52 clipboard write, if any.
+// Returns the bytes required, copying and forgetting them only when
+// `destination` is large enough. Clipboard queries are ignored.
+size_t ssterm_terminal_take_clipboard(
+    SstermTerminalCore *terminal, uint8_t *destination,
+    size_t destination_capacity);
+
 // Writes a UTF-8 rendering of one row, without trailing blank cells. The
 // returned value is the bytes required excluding the NUL terminator. If the
 // destination is null or too small, no partial UTF-8 sequence is written.
