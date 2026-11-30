@@ -334,6 +334,12 @@ class BufferLine with IndexedItem {
     return capacity;
   }
 
+  /// Returns the text of the cells in the range [from] <= index < [to].
+  ///
+  /// Blank cells followed by content are returned as spaces: applications may
+  /// move the cursor over a gap instead of printing spaces into it. Blank cells
+  /// after the last content of the line are omitted. A wide character that the
+  /// range covers only half of is included.
   String getText([int? from, int? to]) {
     if (from == null || from < 0) {
       from = 0;
@@ -343,12 +349,22 @@ class BufferLine with IndexedItem {
       to = _length;
     }
 
+    // Start at the leading cell if the range begins on a wide character's
+    // placeholder.
+    if (from > 0 && from < to && getWidth(from - 1) == 2) {
+      if (getCodePoint(from) == 0) from--;
+    }
+
+    final contentEnd = getTrimmedLength(_length);
+
     final builder = StringBuffer();
     for (var i = from; i < to; i++) {
       final codePoint = getCodePoint(i);
-      final width = getWidth(i);
-      if (codePoint != 0 && i + width <= to) {
+      if (codePoint != 0) {
         builder.writeCharCode(codePoint);
+      } else if (i < contentEnd && (i == 0 || getWidth(i - 1) != 2)) {
+        // A blank cell after a wide character is its placeholder, not a gap.
+        builder.writeCharCode(0x20);
       }
     }
 
