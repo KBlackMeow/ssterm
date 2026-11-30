@@ -271,6 +271,9 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
       // forced jump to 0 would briefly show the oldest main-buffer history.
       _stickToBottom = true;
     }
+    if (!_terminal.isScreenAheadOfHistory) {
+      _controller.clearSelectionIfChanged(_terminal.buffer.lines);
+    }
     // Show cursor at the new position immediately when typing/output arrives.
     _cursorBlinkPhase = true;
     markNeedsLayout();

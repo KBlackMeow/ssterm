@@ -299,6 +299,9 @@ mixin IndexedItem {
   /// Whether this item is currently stored in a buffer.
   bool get attached => _owner != null;
 
+  /// The buffer this item is stored in, or null if it is not [attached].
+  IndexAwareCircularBuffer? get owner => _owner;
+
   /// Sets the owner and index of this item. This is called by the buffer when
   /// the item is adopted.
   void _attach(IndexAwareCircularBuffer owner, int index) {

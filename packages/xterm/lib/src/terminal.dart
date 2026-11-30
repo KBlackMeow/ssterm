@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 import 'dart:typed_data';
 
 import 'package:xterm/src/base/observable.dart';
@@ -302,7 +302,20 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
   /// when that row soft-wraps into the next one.
   static const _packedRowContinuesBit = 1 << 24;
 
+  /// Bits 25-31 of a packed history row's first attribute word: the number of
+  /// screen rows that stayed in place below the scroll region when the row left
+  /// the screen.
+  static const _packedFixedRowsShift = 25;
+
+  /// The bits of the attribute word that describe the row, not the cell.
+  static const _packedRowMetadataMask = 0xff << 24;
+
   var _historyTailContinues = false;
+
+  /// True while the screen from an external engine is newer than the imported
+  /// history, so that lines are not yet where their text now belongs.
+  bool get isScreenAheadOfHistory => _isScreenAheadOfHistory;
+  var _isScreenAheadOfHistory = false;
 
   /// Replaces visible screen rows with cells produced by an external terminal
   /// engine. [packedCells] uses five uint32 values per cell in BufferLine
@@ -320,6 +333,7 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
     required bool usingAlternateScreen,
     int dirtyRowStart = 0,
     int? dirtyRowEnd,
+    bool historyPending = false,
   }) {
     const wordsPerCell = 5;
     if (columns != _viewWidth || rows != _viewHeight) {
@@ -362,7 +376,7 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
       var changed = false;
       for (var word = 0; word < wordsPerRow; word++) {
         var packed = packedCells[source + word];
-        if (word == _cellAttributesWord) packed &= ~_packedRowContinuesBit;
+        if (word == _cellAttributesWord) packed &= ~_packedRowMetadataMask;
         if (line.data[word] != packed) {
           changed = true;
           break;
@@ -375,17 +389,21 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
         packedCells,
         source,
       );
-      line.data[_cellAttributesWord] &= ~_packedRowContinuesBit;
+      line.data[_cellAttributesWord] &= ~_packedRowMetadataMask;
       markDirtyRow(row);
     }
     target.setCursor(cursorColumn, cursorRow);
+    _isScreenAheadOfHistory = historyPending;
     notifyListeners();
   }
 
   /// Imports main-buffer scrollback rows produced by an external engine.
   ///
-  /// With [replace] false the rows are inserted immediately above the current
-  /// viewport. With [replace] true the retained history is rebuilt, which is
+  /// With [replace] false the rows are the ones that have scrolled off the
+  /// screen since the last import. The buffer scrolls to match, so that lines
+  /// keep their identity, and anchors such as the selection stay on their text.
+  /// The screen rows are stale until the next [applyPackedScreen].
+  /// With [replace] true the retained history is rebuilt, which is
   /// used after resize, erase-scrollback, or when the renderer missed more
   /// rows than the native ring still retains.
   void applyPackedHistory({
@@ -415,17 +433,21 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
             _packedRowContinuesBit !=
         0;
 
-    BufferLine importRow(int row, {required bool wrapped}) {
-      final line = BufferLine(columns)..isWrapped = wrapped;
+    BufferLine importRow(int row, BufferLine line, {required bool wrapped}) {
+      line.isWrapped = wrapped;
       line.data.setRange(0, wordsPerRow, packedRows, row * wordsPerRow);
-      line.data[_cellAttributesWord] &= ~_packedRowContinuesBit;
+      line.data[_cellAttributesWord] &= ~_packedRowMetadataMask;
       return line;
     }
 
     if (replace) {
       final lines = <BufferLine>[
         for (var row = 0; row < rowCount; row++)
-          importRow(row, wrapped: row > 0 && continuesAt(row - 1)),
+          importRow(
+            row,
+            BufferLine(columns),
+            wrapped: row > 0 && continuesAt(row - 1),
+          ),
         for (var row = 0; row < _viewHeight; row++) BufferLine(columns),
       ];
       // The first screen row continues the last history row.
@@ -436,18 +458,30 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
     }
 
     for (var row = 0; row < rowCount; row++) {
+      final fixedRows = min(
+        packedRows[row * wordsPerRow + _cellAttributesWord] >>
+            _packedFixedRowsShift,
+        _viewHeight - 1,
+      );
+      // Open a blank line at the bottom of the region that scrolled, which
+      // turns the line holding the top screen row into the newest history row.
       _mainBuffer.lines.insert(
-        _mainBuffer.scrollBack,
-        importRow(
-          row,
-          wrapped: row == 0 ? _historyTailContinues : continuesAt(row - 1),
-        ),
+        _mainBuffer.height - fixedRows,
+        BufferLine(columns),
+      );
+      // There is no history to fill if the buffer only holds the screen.
+      if (_mainBuffer.scrollBack == 0) continue;
+      importRow(
+        row,
+        _mainBuffer.lines[_mainBuffer.scrollBack - 1]..resize(columns),
+        wrapped: row == 0 ? _historyTailContinues : continuesAt(row - 1),
       );
     }
     if (rowCount > 0) {
       _historyTailContinues = continuesAt(rowCount - 1);
       _mainBuffer.lines[_mainBuffer.scrollBack].isWrapped =
           _historyTailContinues;
+      markDirtyRows(0, _viewHeight - 1);
     }
   }
 
