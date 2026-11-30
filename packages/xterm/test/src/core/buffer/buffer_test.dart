@@ -356,4 +356,51 @@ void main() {
       expect(terminal.buffer.lines[2].toString(), '');
     });
   });
+
+  group('Buffer.getText() across soft-wrapped lines', () {
+    String copy(Terminal terminal, int lastRow) => terminal.buffer.getText(
+          BufferRangeLine(CellOffset(0, 0), CellOffset(100, lastRow)),
+        );
+
+    for (final entry in {
+      'erase line from cursor': '\x1b[1;4H\x1b[K',
+      'erase whole line': '\x1b[1;4H\x1b[2K',
+      'erase chars up to the end': '\x1b[1;4H\x1b[20X',
+    }.entries) {
+      test('${entry.key} breaks the wrap into the next line', () {
+        final terminal = Terminal()..resize(10, 3);
+        terminal.write('abcdefghijklm');
+        terminal.write(entry.value);
+
+        expect(terminal.buffer.lines[1].isWrapped, isFalse);
+        expect(copy(terminal, 1), endsWith('\nklm'));
+      });
+    }
+
+    test('erasing short of the end keeps the wrap', () {
+      final terminal = Terminal()..resize(10, 3);
+      terminal.write('abcdefghijklm\x1b[1;4H\x1b[2X');
+
+      expect(terminal.buffer.lines[1].isWrapped, isTrue);
+      expect(copy(terminal, 1), 'abc  fghijklm');
+    });
+
+    test('keeps blank cells at the end of a continued line', () {
+      final terminal = Terminal()..resize(10, 3);
+      // Deleting characters leaves blank cells at the end of the first line
+      // while the second one is still its continuation.
+      terminal.write('abcdefghijklm\x1b[1;4H\x1b[3P');
+
+      expect(copy(terminal, 1), 'abcghij   klm');
+    });
+
+    test('does not pad where a wide character did not fit', () {
+      final terminal = Terminal()..resize(5, 3);
+      terminal.write('abcd');
+      terminal.buffer.lines[1].isWrapped = true;
+      terminal.write('\x1b[2;1H好');
+
+      expect(copy(terminal, 1), 'abcd好');
+    });
+  });
 }

@@ -48,6 +48,34 @@ void main() {
   );
 
   test(
+    'rows wrapped before a wide character copy without newlines',
+    () {
+      final terminal = Terminal()..resize(5, 3);
+      final core = RustTerminalCore.open(
+        columns: 5,
+        rows: 3,
+        libraryPath: path,
+      );
+      final bridge = RustTerminalBridge(core: core, terminal: terminal);
+      try {
+        bridge.write(utf8.encode('中文中文'));
+        final buffer = terminal.buffer;
+        final text = buffer.getText(
+          BufferRangeLine(
+            CellOffset(0, buffer.scrollBack),
+            CellOffset(5, buffer.scrollBack + 1),
+          ),
+        );
+        expect(text, '中文中文');
+      } finally {
+        bridge.close();
+        core.close();
+      }
+    },
+    skip: available ? false : 'run cargo build --release before this ABI test',
+  );
+
+  test(
     'bridge matches full rebuild for every split of a synchronized redraw',
     () {
       final bytes = utf8.encode(

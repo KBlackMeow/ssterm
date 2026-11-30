@@ -284,6 +284,7 @@ class Buffer {
   /// cursor position.
   void eraseLineFromCursor() {
     currentLine.isWrapped = false;
+    if (_cursorX < viewWidth) _breakWrapIntoNextLine();
     currentLine.eraseRange(_cursorX, viewWidth, _cellStyleForMutation());
     terminal.markDirtyRow(_cursorY);
   }
@@ -299,6 +300,7 @@ class Buffer {
   /// Erases the line at the current cursor position.
   void eraseLine() {
     currentLine.isWrapped = false;
+    _breakWrapIntoNextLine();
     currentLine.eraseRange(0, viewWidth, _cellStyleForMutation());
     terminal.markDirtyRow(_cursorY);
   }
@@ -306,8 +308,20 @@ class Buffer {
   /// Erases [count] cells starting at the cursor position.
   void eraseChars(int count) {
     final start = _cursorX;
+    if (start < viewWidth && start + count >= viewWidth) {
+      _breakWrapIntoNextLine();
+    }
     currentLine.eraseRange(start, start + count, _cellStyleForMutation());
     terminal.markDirtyRow(_cursorY);
+  }
+
+  /// Marks the line below the cursor as no longer continuing the current one.
+  /// Called when the end of the current line is erased.
+  void _breakWrapIntoNextLine() {
+    final next = absoluteCursorY + 1;
+    if (next < height) {
+      lines[next].isWrapped = false;
+    }
   }
 
   void scrollDown(int lines) {
@@ -768,9 +782,28 @@ class Buffer {
         builder.write("\n");
       }
       builder.write(line.getText(segment.start, segment.end));
+
+      // The selection runs on into a soft-wrapped continuation, so blank cells
+      // at the end of this line separate words rather than pad it.
+      final next = segment.line + 1;
+      if (segment.end == null && next < height && lines[next].isWrapped) {
+        builder.write(' ' * _blankTailLength(line, lines[next], segment.start));
+      }
     }
 
     return builder.toString();
+  }
+
+  /// The number of blank cells between the content of [line], or [start] if
+  /// that is further right, and the end of the line, which [next] continues.
+  int _blankTailLength(BufferLine line, BufferLine next, int? start) {
+    var end = min(line.length, viewWidth);
+    final contentEnd = line.getTrimmedLength(end);
+    // A wide character that did not fit leaves one column unused.
+    if (contentEnd < end && next.length > 0 && next.getWidth(0) == 2) {
+      end--;
+    }
+    return max(0, end - max(contentEnd, start ?? 0));
   }
 
   /// Returns a debug representation of the buffer.

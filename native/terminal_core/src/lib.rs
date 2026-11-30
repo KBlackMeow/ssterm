@@ -392,6 +392,15 @@ impl TerminalCore {
             self.line_feed();
         }
         if self.cursor_col + width > self.columns {
+            // A wide glyph that does not fit also soft-wraps the row. Blank
+            // the column it skips, then mark the row after erasing it.
+            if self.auto_wrap {
+                let last = self.index(self.cursor_row, self.columns - 1);
+                self.cells[last] = TerminalCell::default();
+                let first = self.index(self.cursor_row, 0);
+                self.cells[first].reserved[0] |= 1;
+                self.mark_dirty(self.cursor_row);
+            }
             self.cursor_col = 0;
             self.line_feed();
         }
@@ -538,6 +547,11 @@ impl TerminalCore {
             let column = logical % self.columns;
             let index = self.index(row, column);
             self.cells[index] = cell;
+            // A row whose end has been erased no longer runs into the next one.
+            if column == self.columns - 1 {
+                let first = self.index(row, 0);
+                self.cells[first].reserved[0] &= !1;
+            }
         }
         self.normalize_row(self.cursor_row);
     }
@@ -2050,15 +2064,19 @@ impl TerminalCore {
             return String::new();
         }
         let begin = self.index(row, 0);
-        self.cells[begin..begin + self.columns]
-            .iter()
-            .filter_map(|cell| match cell.codepoint {
-                0 => None,
-                _ => char::from_u32(cell.codepoint),
-            })
-            .collect::<String>()
-            .trim_end()
-            .to_owned()
+        // Same rule as the Dart buffer: a blank cell is a space, except for
+        // the placeholder that follows a wide character.
+        let mut text = String::with_capacity(self.columns);
+        let mut previous_width = 0;
+        for cell in &self.cells[begin..begin + self.columns] {
+            match cell.codepoint {
+                0 if previous_width == 2 => {}
+                0 => text.push(' '),
+                value => text.extend(char::from_u32(value)),
+            }
+            previous_width = cell.width;
+        }
+        text.trim_end().to_owned()
     }
 }
 
@@ -2699,7 +2717,7 @@ mod tests {
         terminal.feed(b"a\x1b[");
         terminal.feed(b"2;3Hb\x1b]7;file:///tmp\x1b");
         let update = terminal.feed(b"\\");
-        assert_eq!(terminal.row_text(1), "b");
+        assert_eq!(terminal.row_text(1), "  b");
         assert!(update.working_directory_changed != 0);
         assert_eq!(terminal.working_directory.to_str().unwrap(), "file:///tmp");
     }
@@ -2968,7 +2986,7 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
         let mut terminal = TerminalCore::new(4, 1);
         terminal.feed("你X".as_bytes());
         terminal.feed(b"\x1b[1;1H\x1b[P");
-        assert_eq!(terminal.row_text(0), "X");
+        assert_eq!(terminal.row_text(0), " X");
         assert_eq!(terminal.cells[terminal.index(0, 0)].width, 0);
         assert_eq!(terminal.cells[terminal.index(0, 0)].codepoint, 0);
     }
@@ -3016,6 +3034,39 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
                 &incremental.scrollback[incremental_start..incremental_start + incremental.columns],
             );
         }
+    }
+
+    fn continues(terminal: &TerminalCore, row: usize) -> bool {
+        terminal.cells[terminal.index(row, 0)].reserved[0] & 1 != 0
+    }
+
+    #[test]
+    fn wide_char_that_does_not_fit_soft_wraps_the_row() {
+        let mut terminal = TerminalCore::new(5, 3);
+        terminal.feed(b"\x1b[1;5Hz\x1b[H");
+        terminal.feed("abcd好".as_bytes());
+        assert!(continues(&terminal, 0));
+        // The column the wide character skipped holds no stale text.
+        assert_eq!(
+            terminal.cells[terminal.index(0, 4)],
+            TerminalCell::default()
+        );
+        assert_eq!(terminal.row_text(1), "好");
+    }
+
+    #[test]
+    fn erasing_the_end_of_a_row_breaks_its_soft_wrap() {
+        for sequence in ["\x1b[K", "\x1b[20X", "\x1b[J"] {
+            let mut terminal = TerminalCore::new(10, 3);
+            terminal.feed(b"abcdefghijklm\x1b[1;4H");
+            assert!(continues(&terminal, 0));
+            terminal.feed(sequence.as_bytes());
+            assert!(!continues(&terminal, 0), "{sequence:?}");
+        }
+
+        let mut terminal = TerminalCore::new(10, 3);
+        terminal.feed(b"abcdefghijklm\x1b[1;4H\x1b[2X");
+        assert!(continues(&terminal, 0));
     }
 
     #[test]

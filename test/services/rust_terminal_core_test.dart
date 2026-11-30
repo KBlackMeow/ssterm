@@ -320,7 +320,7 @@ void main() {
 
       for (var row = 0; row < 3; row++) {
         expect(
-          rust.rowText(row).trimLeft(),
+          rust.rowText(row),
           dart.buffer.lines[dart.buffer.scrollBack + row].toString(),
           reason: 'row $row must match the current Dart engine',
         );
@@ -376,7 +376,7 @@ void main() {
         }
         for (var row = 0; row < 3; row++) {
           expect(
-            rust.rowText(row).trimLeft(),
+            rust.rowText(row),
             dart.buffer.lines[dart.buffer.scrollBack + row].toString(),
             reason: 'fixture=$chunks, row=$row',
           );

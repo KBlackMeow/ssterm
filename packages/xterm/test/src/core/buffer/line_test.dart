@@ -83,6 +83,75 @@ void main() {
     });
   });
 
+  group('BufferLine.getText() with cursor-positioned gaps', () {
+    test('keeps gaps skipped over by cursor movement as spaces', () {
+      final terminal = Terminal();
+      // Ink-based TUIs such as Claude Code move the cursor instead of
+      // writing spaces.
+      terminal.write('\x1b[2Chello\x1b[1Cworld\x1b[20Gend');
+
+      expect(
+        terminal.buffer.lines[0].getText(),
+        '  hello world      end',
+      );
+    });
+
+    test('does not pad the unused tail of a line', () {
+      final terminal = Terminal();
+      terminal.write('hello\x1b[10C\x1b[K');
+
+      expect(terminal.buffer.lines[0].getText(), 'hello');
+    });
+
+    test('keeps gaps at the edges of a partial range', () {
+      final terminal = Terminal();
+      terminal.write('ab\x1b[2Ccd');
+
+      final line = terminal.buffer.lines[0];
+      expect(line.getText(0, 4), 'ab  ');
+      expect(line.getText(2, 6), '  cd');
+    });
+
+    test('does not add spaces for wide character placeholders', () {
+      final terminal = Terminal();
+      terminal.write('你好\x1b[1C世界');
+
+      final line = terminal.buffer.lines[0];
+      expect(line.getText(), '你好 世界');
+    });
+
+    test('includes a wide character that the range only half covers', () {
+      final terminal = Terminal();
+      terminal.write('你好世界');
+
+      final line = terminal.buffer.lines[0];
+      expect(line.getText(1, 4), '你好'); // starts on a right half
+      expect(line.getText(2, 5), '好世'); // ends on a left half
+      expect(line.getText(1, 1), '');
+    });
+
+    test('ignores stale cells beyond the line length', () {
+      final terminal = Terminal();
+      terminal.write('hello\x1b[20Gend');
+
+      final line = terminal.buffer.lines[0];
+      line.resize(10);
+      expect(line.getText(), 'hello');
+    });
+
+    test('copies a multi-line selection with its indentation', () {
+      final terminal = Terminal();
+      terminal.write('if x:\r\n\x1b[4Creturn\x1b[1Cx');
+
+      expect(
+        terminal.buffer.getText(
+          BufferRangeLine(CellOffset(0, 0), CellOffset(20, 1)),
+        ),
+        'if x:\n    return x',
+      );
+    });
+  });
+
   group('BufferLine.getTrimmedLength()', () {
     test('can get trimmed length', () {
       final line = BufferLine(10);
