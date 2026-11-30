@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:xterm/src/core/buffer/cell_offset.dart';
+import 'package:xterm/src/core/link_detector.dart';
 import 'package:xterm/src/core/mouse/mode.dart';
 
 import 'package:xterm/src/core/input/keys.dart';
@@ -17,6 +18,7 @@ import 'package:xterm/src/ui/gesture/gesture_handler.dart';
 import 'package:xterm/src/ui/input_map.dart';
 import 'package:xterm/src/ui/keyboard_listener.dart';
 import 'package:xterm/src/ui/keyboard_visibility.dart';
+import 'package:xterm/src/ui/link.dart';
 import 'package:xterm/src/ui/render.dart';
 import 'package:xterm/src/ui/scroll_handler.dart';
 import 'package:xterm/src/ui/shortcut/actions.dart';
@@ -55,6 +57,9 @@ class TerminalView extends StatefulWidget {
     this.readOnly = false,
     this.hardwareKeyboardOnly = false,
     this.simulateScroll = true,
+    this.linkMode = TerminalLinkMode.disabled,
+    this.onOpenLink,
+    this.onLinkHover,
   });
 
   /// The underlying terminal that this widget renders.
@@ -154,6 +159,18 @@ class TerminalView extends StatefulWidget {
   /// emulators. True by default.
   final bool simulateScroll;
 
+  /// Whether web addresses in the text are detected, and how they are shown.
+  final TerminalLinkMode linkMode;
+
+  /// Called when a link is activated: by a click while Command (macOS) or
+  /// Control is held, or by a tap on touch platforms while nothing is
+  /// selected. Such a click is not reported to the terminal.
+  final ValueChanged<String>? onOpenLink;
+
+  /// Called when the link under the mouse changes, with null once there is
+  /// none, and when the link modifier key is pressed or released over one.
+  final ValueChanged<TerminalLinkHover?>? onLinkHover;
+
   @override
   State<TerminalView> createState() => TerminalViewState();
 }
@@ -192,6 +209,16 @@ class TerminalViewState extends State<TerminalView> {
 
   late ScrollController _scrollController;
 
+  /// Where the mouse is while it is over the terminal.
+  Offset? _mousePosition;
+
+  /// The link last passed to [TerminalView.onLinkHover], and where it was.
+  TerminalLink? _hoveredLink;
+
+  bool _linkModifierPressed = false;
+
+  bool _linkHoverRefreshScheduled = false;
+
   RenderTerminal get renderTerminal =>
       _viewportKey.currentContext!.findRenderObject() as RenderTerminal;
 
@@ -213,6 +240,7 @@ class TerminalViewState extends State<TerminalView> {
         _cursorTypeFromDecscusr(widget.terminal.decscusrShape);
     widget.terminal.addListener(_onTerminalStateChange);
     _focusNode.addListener(_onFocusChanged);
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
     super.initState();
   }
 
@@ -254,11 +282,13 @@ class TerminalViewState extends State<TerminalView> {
       widget.terminal.addListener(_onTerminalStateChange);
     }
     _shortcutManager.shortcuts = widget.shortcuts ?? defaultTerminalShortcuts;
+    _scheduleLinkHoverRefresh();
     super.didUpdateWidget(oldWidget);
   }
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     _showInputAfterScrollTimer?.cancel();
     if (_hideImeOnScroll) {
       _scrollController.removeListener(_onScrollForInput);
@@ -326,8 +356,17 @@ class TerminalViewState extends State<TerminalView> {
           cursorBlinkPeriodMs: widget.cursorBlinkPeriodMs,
           onEditableRect: _onEditableRect,
           composingText: _composingText,
+          linkMode: widget.linkMode,
         );
       },
+    );
+
+    child = NotificationListener<ScrollUpdateNotification>(
+      onNotification: (_) {
+        _scheduleLinkHoverRefresh();
+        return false;
+      },
+      child: child,
     );
 
     child = TerminalScrollGestureHandler(
@@ -405,7 +444,17 @@ class TerminalViewState extends State<TerminalView> {
     );
 
     child = MouseRegion(
-      cursor: widget.mouseCursor,
+      cursor: _hoveredLink != null && _linkModifierPressed
+          ? SystemMouseCursors.click
+          : widget.mouseCursor,
+      onHover: (event) {
+        _mousePosition = event.position;
+        _updateLinkHover();
+      },
+      onExit: (_) {
+        _mousePosition = null;
+        _updateLinkHover();
+      },
       child: child,
     );
 
@@ -417,6 +466,62 @@ class TerminalViewState extends State<TerminalView> {
     );
 
     return child;
+  }
+
+  /// The link at [globalPosition], or null if there is none.
+  TerminalLink? linkAt(Offset globalPosition) {
+    final renderObject = _viewportKey.currentContext?.findRenderObject();
+    if (renderObject is! RenderTerminal) return null;
+    return renderObject.linkAt(renderObject.globalToLocal(globalPosition));
+  }
+
+  bool _onHardwareKey(KeyEvent event) {
+    if (_mousePosition != null) _updateLinkHover();
+    // Only observes: the key is still delivered as usual.
+    return false;
+  }
+
+  /// Output and scrolling move text under a mouse that is not moving.
+  void _scheduleLinkHoverRefresh() {
+    if (_mousePosition == null || _linkHoverRefreshScheduled) return;
+    _linkHoverRefreshScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _linkHoverRefreshScheduled = false;
+      if (mounted) _updateLinkHover();
+    });
+  }
+
+  void _updateLinkHover() {
+    final renderObject = _viewportKey.currentContext?.findRenderObject();
+    if (renderObject is! RenderTerminal) return;
+    final position = _mousePosition;
+    renderObject.hoverPosition =
+        position == null ? null : renderObject.globalToLocal(position);
+
+    final link = position == null ? null : linkAt(position);
+    final pressed = link != null && isTerminalLinkModifierPressed;
+    final previous = _hoveredLink;
+    if (link?.url == previous?.url &&
+        link?.begin == previous?.begin &&
+        link?.end == previous?.end &&
+        pressed == _linkModifierPressed) {
+      return;
+    }
+
+    final cursorChanged =
+        (previous != null && _linkModifierPressed) != (link != null && pressed);
+    _hoveredLink = link;
+    _linkModifierPressed = pressed;
+    if (cursorChanged) setState(() {});
+    widget.onLinkHover?.call(
+      link == null
+          ? null
+          : TerminalLinkHover(
+              url: link.url,
+              globalPosition: position!,
+              modifierPressed: pressed,
+            ),
+    );
   }
 
   void requestKeyboard() {
@@ -623,6 +728,7 @@ class TerminalViewState extends State<TerminalView> {
   }
 
   void _onTerminalStateChange() {
+    _scheduleLinkHoverRefresh();
     final isAlt = widget.terminal.isUsingAltBuffer;
     final mouseMode = widget.terminal.mouseMode;
     final newShape = widget.terminal.decscusrShape;
@@ -691,6 +797,7 @@ class _TerminalView extends LeafRenderObjectWidget {
     required this.cursorBlinkPeriodMs,
     this.onEditableRect,
     this.composingText,
+    required this.linkMode,
   });
 
   final Terminal terminal;
@@ -723,6 +830,8 @@ class _TerminalView extends LeafRenderObjectWidget {
 
   final String? composingText;
 
+  final TerminalLinkMode linkMode;
+
   @override
   RenderTerminal createRenderObject(BuildContext context) {
     return RenderTerminal(
@@ -741,6 +850,7 @@ class _TerminalView extends LeafRenderObjectWidget {
       cursorBlinkPeriodMs: cursorBlinkPeriodMs,
       onEditableRect: onEditableRect,
       composingText: composingText,
+      linkMode: linkMode,
     );
   }
 
@@ -761,6 +871,7 @@ class _TerminalView extends LeafRenderObjectWidget {
       ..cursorBlink = cursorBlink
       ..cursorBlinkPeriodMs = cursorBlinkPeriodMs
       ..onEditableRect = onEditableRect
-      ..composingText = composingText;
+      ..composingText = composingText
+      ..linkMode = linkMode;
   }
 }

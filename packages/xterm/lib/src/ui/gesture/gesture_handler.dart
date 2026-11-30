@@ -11,6 +11,7 @@ import 'package:xterm/src/core/mouse/mode.dart';
 import 'package:xterm/src/terminal_view.dart';
 import 'package:xterm/src/ui/controller.dart';
 import 'package:xterm/src/ui/gesture/gesture_detector.dart';
+import 'package:xterm/src/ui/link.dart';
 import 'package:xterm/src/ui/pointer_input.dart';
 import 'package:xterm/src/ui/render.dart';
 
@@ -86,6 +87,10 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   /// The mouse button currently held down, for motion-event tracking.
   TerminalMouseButton? _heldButton;
 
+  /// The address under a press that is meant to open it. Such a press is not
+  /// reported to the terminal, and neither is its release.
+  String? _pressedLink;
+
   @override
   void dispose() {
     _stopAutoScroll(clearDragState: true);
@@ -125,6 +130,18 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
 
   void _onPointerDown(PointerDownEvent event) {
     _heldButton = _deviceButtonToTerminal(event.buttons);
+    // Decided here, before the tap clears the selection.
+    _pressedLink = _heldButton == TerminalMouseButton.left
+        ? _linkToOpen(event.position)
+        : null;
+  }
+
+  String? _linkToOpen(Offset globalPosition) {
+    if (terminalView.widget.onOpenLink == null) return null;
+    final wanted = terminalLinksOpenOnTap
+        ? widget.terminalController.selection == null
+        : isTerminalLinkModifierPressed;
+    return wanted ? terminalView.linkAt(globalPosition)?.url : null;
   }
 
   void _onPointerUp(PointerUpEvent event) {
@@ -146,7 +163,7 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
       return;
     }
     final btn = _heldButton;
-    if (btn == null) return;
+    if (btn == null || _pressedLink != null) return;
     renderTerminal.mouseEvent(
       btn,
       TerminalMouseButtonState.down,
@@ -233,6 +250,7 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   }
 
   void onTapDown(TapDownDetails details) {
+    if (_pressedLink != null) return;
     _tapDown(
       widget.onTapDown,
       details,
@@ -242,6 +260,13 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   }
 
   void onSingleTapUp(TapUpDetails details) {
+    final link = _pressedLink;
+    if (link != null) {
+      if (terminalView.linkAt(details.globalPosition)?.url == link) {
+        terminalView.widget.onOpenLink?.call(link);
+      }
+      return;
+    }
     _tapUp(widget.onSingleTapUp, details, TerminalMouseButton.left);
   }
 
@@ -262,6 +287,7 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   }
 
   void onDoubleTapDown(TapDownDetails details) {
+    if (_pressedLink != null) return;
     renderTerminal.selectWord(_terminalLocal(details.globalPosition));
   }
 

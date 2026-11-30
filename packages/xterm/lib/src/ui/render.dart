@@ -6,15 +6,18 @@ import 'dart:ui';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
+import 'package:xterm/src/core/buffer/buffer.dart';
 import 'package:xterm/src/core/buffer/cell_offset.dart';
 import 'package:xterm/src/core/buffer/line.dart';
 import 'package:xterm/src/core/buffer/range.dart';
 import 'package:xterm/src/core/buffer/segment.dart';
+import 'package:xterm/src/core/link_detector.dart';
 import 'package:xterm/src/core/mouse/button.dart';
 import 'package:xterm/src/core/mouse/button_state.dart';
 import 'package:xterm/src/terminal.dart';
 import 'package:xterm/src/ui/controller.dart';
 import 'package:xterm/src/ui/cursor_type.dart';
+import 'package:xterm/src/ui/link.dart';
 import 'package:xterm/src/ui/painter.dart';
 import 'package:xterm/src/ui/selection_mode.dart';
 import 'package:xterm/src/ui/terminal_size.dart';
@@ -40,7 +43,9 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     required int cursorBlinkPeriodMs,
     EditableRectCallback? onEditableRect,
     String? composingText,
+    TerminalLinkMode linkMode = TerminalLinkMode.disabled,
   })  : _terminal = terminal,
+        _linkMode = linkMode,
         _controller = controller,
         _offset = offset,
         _padding = padding,
@@ -183,6 +188,27 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     markNeedsPaint();
     if (value != null && value.isNotEmpty) {
       _scheduleNotifyEditableRect();
+    }
+  }
+
+  TerminalLinkMode _linkMode;
+  set linkMode(TerminalLinkMode value) {
+    if (value == _linkMode) return;
+    _linkMode = value;
+    markNeedsPaint();
+  }
+
+  Offset? _hoverPosition;
+
+  /// Where the mouse is, in the coordinates of this render object.
+  set hoverPosition(Offset? value) {
+    final previous = _hoverPosition;
+    _hoverPosition = value;
+    if (_linkMode != TerminalLinkMode.underlineOnHover) return;
+    final before = previous == null ? null : linkAt(previous);
+    final after = value == null ? null : linkAt(value);
+    if (before?.begin != after?.begin || before?.end != after?.end) {
+      markNeedsPaint();
     }
   }
 
@@ -629,10 +655,8 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     // history, render the main buffer at the current scroll position instead of
     // the alt buffer.  At stickToBottom (the default while in alt buffer),
     // always render the alt buffer so the TUI app fills the viewport.
-    final isScrollingHistory = _terminal.isUsingAltBuffer && !_stickToBottom;
-    final lines = isScrollingHistory
-        ? _terminal.mainBuffer.lines
-        : _terminal.buffer.lines;
+    final isScrollingHistory = _isScrollingHistory;
+    final lines = _shownBuffer.lines;
 
     final charHeight = _painter.cellSize.height;
 
@@ -676,6 +700,8 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     }
     canvas = context.canvas;
 
+    _paintLinks(canvas, offset, effectFirstLine, effectLastLine);
+
     // Cursor and composing text only make sense when showing the active buffer.
     if (!isScrollingHistory) {
       if (_terminal.buffer.absoluteCursorY >= effectFirstLine &&
@@ -693,6 +719,77 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
           );
         }
       }
+    }
+  }
+
+  bool get _isScrollingHistory => _terminal.isUsingAltBuffer && !_stickToBottom;
+
+  /// The buffer whose rows are on screen.
+  Buffer get _shownBuffer =>
+      _isScrollingHistory ? _terminal.mainBuffer : _terminal.buffer;
+
+  /// The link at [position], or null if there is none or links are disabled.
+  TerminalLink? linkAt(Offset position) {
+    if (_linkMode == TerminalLinkMode.disabled || !hasSize) return null;
+    // [getCellOffset] clamps to the buffer, which would let the blank space
+    // around the text count as the nearest cell.
+    if (!(Offset.zero & size).contains(position)) return null;
+    final buffer = _shownBuffer;
+    final cellSize = _painter.cellSize;
+    final x = position.dx ~/ cellSize.width;
+    final y = (position.dy - _lineOffset) ~/ cellSize.height;
+    if (x >= buffer.viewWidth || y < 0 || y >= buffer.lines.length) return null;
+
+    final cell = CellOffset(x, y);
+    for (final link in TerminalLinkDetector.scan(buffer, y).links) {
+      if (link.contains(cell)) return link;
+    }
+    return null;
+  }
+
+  /// Links are drawn over the rows rather than into them: a row's layer is
+  /// reused while its cells are unchanged, but whether it holds part of a link
+  /// also depends on the rows it is wrapped with.
+  void _paintLinks(Canvas canvas, Offset offset, int firstLine, int lastLine) {
+    switch (_linkMode) {
+      case TerminalLinkMode.disabled:
+        return;
+      case TerminalLinkMode.underlineOnHover:
+        final position = _hoverPosition;
+        final link = position == null ? null : linkAt(position);
+        if (link != null) {
+          _paintLink(canvas, offset, link, firstLine, lastLine);
+        }
+      case TerminalLinkMode.underline:
+        final buffer = _shownBuffer;
+        var row = firstLine;
+        while (row <= lastLine) {
+          final scan = TerminalLinkDetector.scan(buffer, row);
+          for (final link in scan.links) {
+            _paintLink(canvas, offset, link, firstLine, lastLine);
+          }
+          row = scan.lastRow + 1;
+        }
+    }
+  }
+
+  void _paintLink(
+    Canvas canvas,
+    Offset offset,
+    TerminalLink link,
+    int firstLine,
+    int lastLine,
+  ) {
+    final buffer = _shownBuffer;
+    for (var y = link.begin.y; y <= link.end.y; y++) {
+      if (y < firstLine || y > lastLine) continue;
+      _painter.paintLinkUnderline(
+        canvas,
+        offset + _cellTopLeft(0, y),
+        buffer.lines[y],
+        y == link.begin.y ? link.begin.x : 0,
+        y == link.end.y ? link.end.x : buffer.viewWidth,
+      );
     }
   }
 

@@ -499,6 +499,31 @@ class TerminalPainter {
     }
   }
 
+  /// Underlines the cells of [line] from [from] up to [to] in the color of
+  /// their text. Cells that the program underlined itself are left alone.
+  void paintLinkUnderline(
+    Canvas canvas,
+    Offset offset,
+    BufferLine line,
+    int from,
+    int to,
+  ) {
+    final cellData = CellData.empty();
+    for (var i = from; i < to && i < line.length; i++) {
+      line.getCellData(i, cellData);
+      if (cellData.flags & CellFlags.underline != 0) continue;
+      cellData.flags = (cellData.flags &
+              ~(CellFlags.underlineStyleMask | CellFlags.overline)) |
+          CellFlags.underline;
+      cellData.underlineColor = 0;
+      paintCellUnderline(
+        canvas,
+        offset.translate(i * _cellSize.width, 0),
+        cellData,
+      );
+    }
+  }
+
   void _drawStraightLine(
       Canvas canvas, double x, double y, double width, Color color) {
     canvas.drawLine(

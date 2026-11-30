@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -527,6 +528,9 @@ class _SettingsPageState extends State<SettingsPage>
           ),
         ),
         const SizedBox(height: 16),
+        _sectionTitle('Links'),
+        _consoleSurface(child: _linkSection()),
+        const SizedBox(height: 16),
         _sectionTitle('Wallpaper'),
         _consoleSurface(
           child: Padding(
@@ -624,6 +628,46 @@ class _SettingsPageState extends State<SettingsPage>
           value: _s.ambiguousDoubleWidth,
           onChanged: (v) => _apply(_s.copyWith(ambiguousDoubleWidth: v)),
         ),
+      ],
+    );
+  }
+
+  Widget _linkSection() {
+    final touch = terminalLinksOpenOnTap;
+    final key = defaultTargetPlatform == TargetPlatform.macOS ? '⌘' : 'Ctrl';
+    Widget toggle({
+      required String title,
+      required String hint,
+      required bool value,
+      required ValueChanged<bool> onChanged,
+    }) => SwitchListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+      title: Text(title, style: const TextStyle(color: _kFg, fontSize: 13)),
+      subtitle: Text(
+        hint,
+        style: const TextStyle(color: _kFgMuted, fontSize: 11),
+      ),
+      value: value,
+      onChanged: onChanged,
+    );
+
+    return Column(
+      children: [
+        toggle(
+          title: 'Detect web links',
+          hint: touch
+              ? 'Tap a link in the terminal to open or copy it'
+              : '$key+Click a link in the terminal to open it',
+          value: _s.detectLinks,
+          onChanged: (v) => _apply(_s.copyWith(detectLinks: v)),
+        ),
+        if (_s.detectLinks && !touch)
+          toggle(
+            title: 'Underline links only on hover',
+            hint: 'Otherwise every link is underlined',
+            value: _s.linkUnderlineOnHoverOnly,
+            onChanged: (v) => _apply(_s.copyWith(linkUnderlineOnHoverOnly: v)),
+          ),
       ],
     );
   }
