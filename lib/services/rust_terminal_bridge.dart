@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart' show WidgetsBinding;
@@ -80,6 +81,7 @@ class RustTerminalBridge implements TerminalByteSink {
     final update = core.feed(input);
     final response = core.takeResponse();
     if (response.isNotEmpty) onResponseBytes?.call(response);
+    _forwardClipboardWrite();
     if (update.bellCount != 0) {
       for (var index = 0; index < update.bellCount; index++) {
         terminal.onBell?.call();
@@ -91,6 +93,20 @@ class RustTerminalBridge implements TerminalByteSink {
       if (path != null) onWorkingDirectoryChange?.call(path);
     }
     _publish(update);
+  }
+
+  void _forwardClipboardWrite() {
+    final payload = core.takeClipboard();
+    if (payload.isEmpty) return;
+    final String text;
+    try {
+      text = utf8.decode(
+        base64.decode(base64.normalize(String.fromCharCodes(payload))),
+      );
+    } on FormatException {
+      return;
+    }
+    terminal.onClipboardWrite?.call(text);
   }
 
   void _publish(

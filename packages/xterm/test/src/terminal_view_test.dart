@@ -586,7 +586,7 @@ void main() {
       expect(output, isEmpty);
     });
 
-    testWidgets('does not send drag motion by default', (tester) async {
+    testWidgets('does not send drag motion for taps only', (tester) async {
       final output = <String>[];
 
       final terminal = Terminal(onOutput: output.add);
@@ -596,7 +596,12 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: TerminalView(terminal),
+            body: TerminalView(
+              terminal,
+              controller: TerminalController(
+                pointerInputs: const PointerInputs({PointerInput.tap}),
+              ),
+            ),
           ),
         ),
       );
@@ -645,6 +650,204 @@ void main() {
       await tester.pump();
 
       expect(output.join(), contains('\x1b[<32;'));
+    });
+  });
+
+  group('TerminalView mouse reporting', () {
+    late List<String> sent;
+    late Terminal terminal;
+    late TerminalController controller;
+    late int menus;
+
+    Future<void> open(WidgetTester tester, String output) async {
+      sent = [];
+      menus = 0;
+      terminal = Terminal(maxLines: 200);
+      controller = TerminalController();
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: TerminalView(
+            terminal,
+            controller: controller,
+            onSecondaryTapUp: (_, __) => menus++,
+          ),
+        ),
+      ));
+      terminal.write(output);
+      await tester.pump();
+      terminal.onOutput = sent.add;
+    }
+
+    /// The center of the cell at [x] of screen row [y].
+    Offset cell(WidgetTester tester, int x, int y) {
+      final render = tester
+          .state<TerminalViewState>(find.byType(TerminalView))
+          .renderTerminal;
+      return render.localToGlobal(
+        render.getOffset(CellOffset(x, terminal.buffer.scrollBack + y)) +
+            render.cellSize.center(Offset.zero),
+      );
+    }
+
+    Future<void> drag(
+      WidgetTester tester, {
+      int buttons = kPrimaryButton,
+      Duration hold = Duration.zero,
+    }) async {
+      final mouse = await tester.startGesture(
+        cell(tester, 2, 1),
+        kind: PointerDeviceKind.mouse,
+        buttons: buttons,
+      );
+      await tester.pump(hold);
+      await mouse.moveTo(cell(tester, 6, 1));
+      await mouse.moveTo(cell(tester, 6, 1) + const Offset(1, 0));
+      await mouse.moveTo(cell(tester, 9, 3));
+      await mouse.up();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    const drags = '\x1b[?1049h\x1b[?1002h\x1b[?1006h';
+    const dragged = [
+      '\x1b[<0;3;2M',
+      '\x1b[<32;7;2M',
+      '\x1b[<32;10;4M',
+      '\x1b[<0;10;4m',
+    ];
+
+    for (final hold in [Duration.zero, const Duration(milliseconds: 300)]) {
+      testWidgets('gives the program a drag held for ${hold.inMilliseconds} ms',
+          (tester) async {
+        await open(tester, drags);
+
+        await drag(tester, hold: hold);
+
+        expect(sent, dragged);
+        expect(controller.selection, isNull);
+      });
+    }
+
+    testWidgets('reports a click as one press and one release', (tester) async {
+      await open(tester, drags);
+
+      await tester.tapAt(cell(tester, 2, 1), kind: PointerDeviceKind.mouse);
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tapAt(cell(tester, 2, 1), kind: PointerDeviceKind.mouse);
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(
+          sent, [dragged.first, '\x1b[<0;3;2m', dragged.first, '\x1b[<0;3;2m']);
+      expect(controller.selection, isNull);
+    });
+
+    testWidgets('reports the middle button as itself', (tester) async {
+      await open(tester, drags);
+
+      await tester.tapAt(
+        cell(tester, 2, 1),
+        kind: PointerDeviceKind.mouse,
+        buttons: kMiddleMouseButton,
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(sent, ['\x1b[<1;3;2M', '\x1b[<1;3;2m']);
+    });
+
+    testWidgets('reports presses and releases only when drags are not wanted',
+        (tester) async {
+      await open(tester, '\x1b[?1049h\x1b[?1000h\x1b[?1006h');
+
+      await drag(tester);
+
+      expect(sent, [dragged.first, dragged.last]);
+      expect(controller.selection, isNull);
+    });
+
+    testWidgets('reports screen rows while there is history', (tester) async {
+      await open(tester, '${'x\r\n' * 100}\x1b[?1002h\x1b[?1006h');
+      expect(terminal.buffer.scrollBack, greaterThan(0));
+
+      await drag(tester);
+
+      expect(sent, dragged);
+    });
+
+    for (final key in [
+      LogicalKeyboardKey.shiftLeft,
+      LogicalKeyboardKey.altLeft,
+    ]) {
+      testWidgets('selects instead while ${key.keyLabel} is held',
+          (tester) async {
+        await open(tester, '$drags\r\nhello world');
+
+        await tester.sendKeyDownEvent(key);
+        await drag(tester, hold: const Duration(milliseconds: 300));
+        await tester.sendKeyUpEvent(key);
+
+        expect(sent, isEmpty);
+        expect(controller.selection, isNotNull);
+      }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+    }
+
+    testWidgets('gives Alt drags to the program outside macOS', (tester) async {
+      await open(tester, drags);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await drag(tester);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+
+      expect(sent, isNotEmpty);
+      expect(controller.selection, isNull);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('clears an earlier selection when the program is clicked',
+        (tester) async {
+      await open(tester, '$drags\r\nhello world');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await drag(tester);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+
+      await drag(tester);
+
+      expect(controller.selection, isNull);
+    });
+
+    testWidgets('opens the menu on a Shift right click only', (tester) async {
+      await open(tester, '$drags\r\nhello world');
+
+      Future<void> rightClick() async {
+        await tester.tapAt(
+          cell(tester, 2, 1),
+          kind: PointerDeviceKind.mouse,
+          buttons: kSecondaryButton,
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+
+      await rightClick();
+      expect(menus, 0);
+      expect(sent, ['\x1b[<2;3;2M', '\x1b[<2;3;2m']);
+
+      sent.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await drag(tester);
+      final selection = controller.selection;
+      await rightClick();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+
+      expect(menus, 1);
+      expect(sent, isEmpty);
+      expect(controller.selection, selection);
+    });
+
+    testWidgets('selects when the program does not use the mouse',
+        (tester) async {
+      await open(tester, '\x1b[?1049h\r\nhello world');
+
+      await drag(tester);
+
+      expect(sent, isEmpty);
+      expect(controller.selection, isNotNull);
     });
   });
 
@@ -957,6 +1160,32 @@ void main() {
       await tester.pump(const Duration(milliseconds: 16));
 
       expect(terminalOutput.join(), contains('\x1B[B'));
+    });
+
+    testWidgets('a mouse drag selects without sending keys', (tester) async {
+      final terminalOutput = <String>[];
+      final terminal = Terminal(onOutput: terminalOutput.add);
+      terminal.useAltBuffer();
+      terminal.write('hello world');
+      final controller = TerminalController();
+
+      await tester.pumpWidget(MaterialApp(
+        home: TerminalView(
+          terminal,
+          controller: controller,
+          simulateScroll: true,
+        ),
+      ));
+
+      await tester.drag(
+        find.byType(TerminalView),
+        const Offset(0, -100),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+
+      expect(terminalOutput.join(), isEmpty);
+      expect(controller.selection, isNotNull);
     });
 
     testWidgets('does nothing when disabled', (tester) async {
