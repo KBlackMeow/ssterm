@@ -17,7 +17,7 @@ void main() {
     expect(toolCallCard, contains('child: ExpansionTile('));
   });
 
-  test('execution output cards default to a four-line collapsed preview', () {
+  test('execution output cards default to a collapsed preview', () {
     final content = File(
       'lib/widgets/ai_assistant_panel_content.dart',
     ).readAsStringSync();
@@ -29,7 +29,8 @@ void main() {
       content.length,
     );
 
-    expect(widgets, contains('static const _kCollapsedLines = 4;'));
+    expect(widgets, contains('static const _kCommandCollapsedLines = 3;'));
+    expect(widgets, contains('static const _kTailLines = 3;'));
     expect(
       mcpResultCard,
       contains('class _McpResultCard extends StatefulWidget'),
