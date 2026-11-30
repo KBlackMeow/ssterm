@@ -110,6 +110,52 @@ void main() {
     skip: !Platform.isMacOS,
   );
 
+  testWidgets('drag selection keeps its start while history is trimmed', (
+    tester,
+  ) async {
+    final terminal = Terminal(maxLines: 100);
+    final controller = TerminalController();
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: TerminalView(terminal, controller: controller),
+      ),
+    ));
+    await tester.pump();
+    final rows = terminal.viewHeight;
+    terminal.write(
+      List.generate(rows + 200, (i) => 'row$i').join('\r\n'),
+    );
+    await tester.pumpAndSettle();
+
+    final state = tester.state<TerminalViewState>(find.byType(TerminalView));
+    final render = state.renderTerminal;
+    Offset cell(int column) {
+      final row = terminal.buffer.height - rows ~/ 2;
+      return render.localToGlobal(
+        render.getOffset(CellOffset(column, row)) +
+            render.cellSize.center(Offset.zero),
+      );
+    }
+
+    final gesture = await tester.startGesture(
+      cell(0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.moveTo(cell(3));
+    await gesture.moveTo(cell(4));
+    await tester.pump();
+    final start = controller.selection!.normalized.begin;
+    final line = terminal.buffer.lines[start.y];
+
+    terminal.write('\r\nnew\r\nnew');
+    await tester.pump();
+    await gesture.moveTo(cell(5));
+    await tester.pump();
+
+    expect(controller.selection!.normalized.begin.y, line.index);
+    await gesture.up();
+  });
+
   testWidgets(
     'color golden test',
     (tester) async {

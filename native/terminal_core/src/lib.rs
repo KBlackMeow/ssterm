@@ -316,6 +316,9 @@ impl TerminalCore {
             let first = self.index(0, 0);
             self.scrollback[offset..offset + self.columns]
                 .copy_from_slice(&self.cells[first..first + self.columns]);
+            // Record how many rows stay in place below the region, so that a
+            // renderer can scroll its own copy of the screen the same way.
+            self.scrollback[offset].reserved[1] = min(self.rows - 1 - bottom, 127) as u8;
             self.scrollback_sequence = self.scrollback_sequence.wrapping_add(1);
         }
         if top == 0 && bottom == self.rows - 1 {
@@ -1931,7 +1934,11 @@ impl TerminalCore {
 
             let mut length = source
                 .iter()
-                .rposition(|cell| *cell != TerminalCell::default())
+                .rposition(|cell| {
+                    let mut cell = *cell;
+                    cell.reserved[1] = 0;
+                    cell != TerminalCell::default()
+                })
                 .map_or(0, |index| index + 1);
             if source_row == cursor_source_row {
                 length = max(length, cursor_source_col + 1);
@@ -1959,6 +1966,7 @@ impl TerminalCore {
                     // layout, or a later resize will join hard line breaks.
                     for cell in &mut target {
                         cell.reserved[0] &= !1;
+                        cell.reserved[1] = 0;
                     }
                     if chunk + 1 < chunk_count {
                         target[0].reserved[0] |= 1;
@@ -2134,13 +2142,17 @@ fn pack_xterm_cells(cells: &[TerminalCell], output: &mut [u32]) {
     const WORDS_PER_CELL: usize = 5;
     const WIDTH_SHIFT: u32 = 22;
     const WRAP_SHIFT: u32 = 24;
+    const FIXED_ROWS_SHIFT: u32 = 25;
     for (index, cell) in cells.iter().enumerate() {
         let offset = index * WORDS_PER_CELL;
         output[offset] = cell.foreground;
         output[offset + 1] = cell.background;
         // The row-continues-on-next-row marker lives on a row's first cell.
-        // Dart strips it again when importing (see Terminal.applyPackedScreen).
-        output[offset + 2] = cell.attributes | (u32::from(cell.reserved[0] & 1) << WRAP_SHIFT);
+        // History rows also carry their count of fixed rows there. Dart strips
+        // both again when importing (see Terminal.applyPackedHistory).
+        output[offset + 2] = cell.attributes
+            | (u32::from(cell.reserved[0] & 1) << WRAP_SHIFT)
+            | (u32::from(cell.reserved[1]) << FIXED_ROWS_SHIFT);
         output[offset + 3] = cell.codepoint | (u32::from(cell.width) << WIDTH_SHIFT);
         output[offset + 4] = cell.underline_color;
     }

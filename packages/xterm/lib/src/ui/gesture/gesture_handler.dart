@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:xterm/src/core/buffer/cell_offset.dart';
+import 'package:xterm/src/core/buffer/line.dart';
 import 'package:xterm/src/core/mouse/button.dart';
 import 'package:xterm/src/core/mouse/button_state.dart';
 import 'package:xterm/src/core/mouse/mode.dart';
@@ -66,7 +67,15 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
 
   Offset _terminalLocal(Offset global) => renderTerminal.globalToLocal(global);
 
-  CellOffset? _dragStartCellOffset;
+  /// Marks where the drag started. Output arriving during the drag can move that
+  /// line within the buffer.
+  CellAnchor? _dragStartAnchor;
+
+  /// Null when not dragging, or once the starting line has left the buffer.
+  CellOffset? get _dragStartCellOffset {
+    final anchor = _dragStartAnchor;
+    return anchor != null && anchor.attached ? anchor.offset : null;
+  }
 
   LongPressStartDetails? _lastLongPressStartDetails;
 
@@ -273,10 +282,13 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   void onDragStart(DragStartDetails details) {
     _lastDragGlobalPosition = details.globalPosition;
     final local = _terminalLocal(details.globalPosition);
-    _dragStartCellOffset = renderTerminal.getCellOffset(local);
+    final start = renderTerminal.getCellOffset(local);
+    _dragStartAnchor?.dispose();
+    _dragStartAnchor =
+        terminalView.widget.terminal.buffer.createAnchorFromOffset(start);
 
     details.kind == PointerDeviceKind.mouse
-        ? renderTerminal.selectCharactersFromCellOffset(_dragStartCellOffset!)
+        ? renderTerminal.selectCharactersFromCellOffset(start)
         : renderTerminal.selectWord(local);
     _updateAutoScroll(local);
   }
@@ -362,7 +374,8 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
     _autoScrollTimer = null;
     if (clearDragState) {
       _lastDragGlobalPosition = null;
-      _dragStartCellOffset = null;
+      _dragStartAnchor?.dispose();
+      _dragStartAnchor = null;
     }
   }
 }

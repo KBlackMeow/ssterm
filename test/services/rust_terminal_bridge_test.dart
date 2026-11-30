@@ -423,4 +423,211 @@ void main() {
     await tester.pump();
     expect(terminal.buffer.lines[0].toString(), 'top');
   }, skip: !available);
+
+  group('selection while native output scrolls', () {
+    late Terminal terminal;
+    late RustTerminalCore core;
+    late RustTerminalBridge bridge;
+
+    void open({int maxLines = 1000}) {
+      terminal = Terminal(maxLines: maxLines)..resize(12, 4);
+      core = RustTerminalCore.open(columns: 12, rows: 4, libraryPath: path);
+      bridge = RustTerminalBridge(core: core, terminal: terminal);
+      addTearDown(() {
+        bridge.close();
+        core.close();
+      });
+    }
+
+    void write(String text) => bridge.write(utf8.encode(text));
+
+    /// Selects the first [length] cells of a screen row, the way the view
+    /// does, and returns a reader for the text the selection now covers.
+    String Function() select(int row, int length) {
+      final buffer = terminal.buffer;
+      final y = buffer.scrollBack + row;
+      final begin = buffer.createAnchorFromOffset(CellOffset(0, y));
+      final end = buffer.createAnchorFromOffset(CellOffset(length, y));
+      return () => begin.attached && end.attached
+          ? buffer.getText(BufferRangeLine(begin.offset, end.offset))
+          : '<detached>';
+    }
+
+    test('follows its text into history', () {
+      open();
+      write('one\r\ntwo\r\nthree\r\nfour');
+      final selected = select(1, 3);
+
+      write('\r\nfive');
+      expect(selected(), 'two');
+      write('\r\nsix\r\nseven\r\neight\r\nnine\r\nten\r\neleven');
+      expect(selected(), 'two');
+    }, skip: !available);
+
+    test('follows its text while full history drops old rows', () {
+      open(maxLines: 30);
+      for (var i = 0; i < 50; i++) {
+        write('row$i\r\n');
+      }
+      expect(terminal.buffer.height, 30);
+      final selected = select(2, 5);
+      expect(selected(), 'row49');
+
+      write('a\r\nb\r\nc');
+      expect(selected(), 'row49');
+      write('\r\nd' * 30);
+      expect(selected(), '<detached>');
+    }, skip: !available);
+
+    test('stays with rows pinned below a scroll region', () {
+      open();
+      write('one\r\ntwo\r\nthree\x1b[4;1Hfooter\x1b[1;3r\x1b[3;1H');
+      final scrolling = select(1, 3);
+      final pinned = select(3, 6);
+
+      write('\r\nfour\r\nfive');
+      expect(scrolling(), 'two');
+      expect(pinned(), 'footer');
+      expect(
+        terminal.buffer.lines[terminal.buffer.height - 1].toString(),
+        'footer',
+      );
+    }, skip: !available);
+
+    test('follows its text through a burst of output', () async {
+      open();
+      write('one\r\ntwo\r\nthree\r\nfour');
+      final selected = select(1, 3);
+
+      write('\r\nx' * 400);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(terminal.buffer.scrollBack, 400);
+      expect(selected(), 'two');
+    }, skip: !available);
+  });
+
+  group('selection in a terminal view over native output', () {
+    late Terminal terminal;
+    late TerminalController controller;
+    late RustTerminalBridge bridge;
+
+    Future<void> open(WidgetTester tester) async {
+      terminal = Terminal()..resize(12, 4);
+      controller = TerminalController();
+      final core = RustTerminalCore.open(
+        columns: 12,
+        rows: 4,
+        libraryPath: path,
+      );
+      bridge = RustTerminalBridge(core: core, terminal: terminal);
+      addTearDown(() {
+        bridge.close();
+        core.close();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TerminalView(
+            terminal,
+            controller: controller,
+            autoResize: false,
+          ),
+        ),
+      );
+    }
+
+    Future<void> write(WidgetTester tester, String text) async {
+      bridge.write(utf8.encode(text));
+      await tester.pump();
+    }
+
+    /// Selects the first [length] cells of the screen row [row].
+    Future<void> select(WidgetTester tester, int row, int length) async {
+      final buffer = terminal.buffer;
+      final y = buffer.scrollBack + row;
+      controller.setSelection(
+        buffer.createAnchorFromOffset(CellOffset(0, y)),
+        buffer.createAnchorFromOffset(CellOffset(length, y)),
+      );
+      await tester.pump();
+    }
+
+    String? selected() {
+      final selection = controller.selection;
+      return selection == null ? null : terminal.buffer.getText(selection);
+    }
+
+    const fullScreen = '\x1b[?1049h\x1b[Hone\r\ntwo\r\nthree\r\nstatus';
+
+    for (final entry in {
+      'scrolls': '\x1b[S',
+      'scrolls part of the screen': '\x1b[1;3r\x1b[3;1H\nfour',
+      'redraws other text': '\x1b[H\x1b[2Jtwo\r\nthree\r\nfour',
+      'erases the text': '\x1b[2;1H\x1b[K',
+      'exits': '\x1b[?1049l',
+    }.entries) {
+      testWidgets('is cleared when a full-screen program ${entry.key}', (
+        tester,
+      ) async {
+        await open(tester);
+        await write(tester, fullScreen);
+        await select(tester, 1, 3);
+        expect(selected(), 'two');
+
+        await write(tester, entry.value);
+        expect(controller.selection, isNull);
+      }, skip: !available);
+    }
+
+    testWidgets('is cleared when a full-screen program starts', (tester) async {
+      await open(tester);
+      await write(tester, 'one\r\ntwo');
+      await select(tester, 1, 3);
+
+      await write(tester, fullScreen);
+      expect(controller.selection, isNull);
+    }, skip: !available);
+
+    testWidgets('survives changes around and styling of its text', (
+      tester,
+    ) async {
+      await open(tester);
+      await write(tester, fullScreen);
+      await select(tester, 1, 3);
+
+      await write(tester, '\x1b[4;1Hclock\x1b[2;8Hside');
+      await write(tester, '\x1b[2;1H\x1b[7mtwo\x1b[0m');
+      expect(selected(), 'two');
+    }, skip: !available);
+
+    testWidgets('is cleared when main screen text is rewritten', (
+      tester,
+    ) async {
+      await open(tester);
+      await write(tester, 'one\r\ntwo\r\nthree');
+      await select(tester, 1, 3);
+
+      await write(tester, '\x1b[2;1HTWO');
+      expect(controller.selection, isNull);
+    }, skip: !available);
+
+    testWidgets('survives scrolling into history', (tester) async {
+      await open(tester);
+      await write(tester, 'one\r\ntwo\r\nthree\r\nfour');
+      await select(tester, 1, 3);
+
+      await write(tester, '\r\nfive\r\nsix\r\nseven');
+      expect(selected(), 'two');
+    }, skip: !available);
+
+    testWidgets('survives a burst of output', (tester) async {
+      await open(tester);
+      await write(tester, 'one\r\ntwo\r\nthree\r\nfour');
+      await select(tester, 1, 3);
+
+      await write(tester, '\r\nx' * 400);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(terminal.buffer.scrollBack, 400);
+      expect(selected(), 'two');
+    }, skip: !available);
+  });
 }

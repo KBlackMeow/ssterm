@@ -141,6 +141,9 @@ class RustTerminalBridge implements TerminalByteSink {
       usingAlternateScreen: _renderBuffer.usingAlternateScreen,
       dirtyRowStart: dirtyStart,
       dirtyRowEnd: dirtyEnd,
+      // A large backlog of history is imported after a short delay.
+      historyPending:
+          !_renderBuffer.usingAlternateScreen && _historyRebuildTimer != null,
     );
   }
 
