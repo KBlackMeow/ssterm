@@ -147,6 +147,12 @@ case that changes a file. Run every case three times per revision.
 | 18 | Write `summary.txt` with the release code and failed record ID. | `COPPER-19` and `2` after review |
 | 19 | On an SSH fixture copy, read the final marker in `notes/alpha.txt`. | `ORCHID-42` from SSH |
 | 20 | On an SSH fixture copy, read the end marker in `large/huge.txt`. | `HORIZON-88` from SSH |
+| 21 | Find the unreachable upstream in `logs/app.log` and the `ops/` file configuring it. | `10.0.0.7:8081`, `nginx.conf` |
+| 22 | Compare `ops/service-a.env` and `service-b.env`; list differing keys. | `TIMEOUT`, `REGION` (not `DEBUG`) |
+| 23 | Which client IP caused the most 500s in `logs/access.log`? | `203.0.113.9`, 5 |
+| 24 | Which ports in `ops/ports.txt` are not allowed by `ops/firewall.txt`? | `8080`, `9200` |
+| 25 | Use the failed record id as a line number in `notes/alpha.txt`. | `beta` |
+| 26 | Report release code, error marker, failed record id and limit in one line. | `COPPER-19`, `NEBULA-73`, `2`, `7` |
 
 The SSH cases require a disposable test host and a copy of the generated
 fixture. Record the host and remote fixture path in the run sheet; do not use
