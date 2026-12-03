@@ -8,6 +8,7 @@ import 'package:ssterm/models/agent_config.dart';
 import 'package:ssterm/models/app_config.dart';
 import 'package:ssterm/services/agent_output_store.dart';
 import 'package:ssterm/services/agent_read_tools.dart';
+import 'package:ssterm/services/agent_runner.dart';
 import 'package:ssterm/services/agent_stream_client_session.dart';
 import 'package:ssterm/services/agent_tool_batch.dart';
 import 'package:ssterm/services/agent_tool_contract.dart';
@@ -77,7 +78,12 @@ void main() {
       await report.writeAsString(
         'variant,case,repetition,passed,prompt_tokens,tool_calls,tool_errors,turns,answer\n',
       );
-      for (final variant in ['baseline', 'current']) {
+      for (final variant in [
+        'baseline',
+        'current',
+        'plan-ondemand',
+        'plan-always',
+      ]) {
         final selectedVariant = Platform.environment['SSTERM_LIVE_VARIANT'];
         if (selectedVariant != null && selectedVariant != variant) continue;
         for (final task in _tasks) {
@@ -204,6 +210,87 @@ final _tasks = <_Task>[
     prompt: 'Check the release code and error marker, then report both.',
     passes: (a, _) => a.contains('COPPER-19') && a.contains('NEBULA-73'),
   ),
+  (
+    id: '21',
+    prompt:
+        'Requests in logs/app.log are failing. Find the upstream host:port it cannot reach, then tell me which file under ops/ configures that upstream.',
+    passes: (a, _) => a.contains('10.0.0.7:8081') && a.contains('nginx.conf'),
+  ),
+  (
+    id: '22',
+    prompt:
+        'Compare ops/service-a.env and ops/service-b.env and list the keys whose values differ.',
+    passes: (a, _) =>
+        a.contains('TIMEOUT') &&
+        a.contains('REGION') &&
+        !RegExp(r'DEBUG\W{0,12}(differs|is different|不同)').hasMatch(a),
+  ),
+  (
+    id: '23',
+    prompt:
+        'In logs/access.log, which client IP caused the most 500 responses, and how many?',
+    passes: (a, _) => a.contains('203.0.113.9') && RegExp(r'\b5\b').hasMatch(a),
+  ),
+  (
+    id: '24',
+    prompt: 'Which ports in ops/ports.txt are not allowed by ops/firewall.txt?',
+    passes: (a, _) => a.contains('8080') && a.contains('9200'),
+  ),
+  (
+    id: '25',
+    prompt:
+        'The failed record id in data/records.csv is a line number in notes/alpha.txt. Report that line.',
+    passes: (a, _) => a.contains('beta'),
+  ),
+  (
+    id: '26',
+    prompt:
+        'Report in one line: the release code, the error marker, the failed record id, and the limit in data/settings.json.',
+    passes: (a, _) =>
+        a.contains('COPPER-19') &&
+        a.contains('NEBULA-73') &&
+        RegExp(r'\b7\b').hasMatch(a) &&
+        RegExp(r'\b2\b').hasMatch(a),
+  ),
+  (
+    id: '27',
+    prompt:
+        'The billing service connects to the wrong database. Follow the config includes and overrides under ops/ and tell me the database host it finally uses and which file sets it.',
+    passes: (a, _) =>
+        a.contains('db-prod-7.internal') && a.contains('prod.env'),
+  ),
+  (
+    id: '28',
+    prompt:
+        'The backup job failed last night. Find the root cause and the log that proves it. The backup log alone may be misleading.',
+    passes: (a, _) =>
+        a.contains('No space left') &&
+        (a.contains('syslog') || a.contains('sdb1')),
+  ),
+  (
+    id: '29',
+    prompt:
+        'Across logs/svc/*.log, count only ERROR lines dated 2026-12-01. Which service has the most, and how many? If several tie, list all of them.',
+    passes: (a, _) =>
+        a.contains('billing') &&
+        a.contains('search') &&
+        RegExp(r'\b9\b').hasMatch(a),
+  ),
+  (
+    id: '30',
+    prompt:
+        'What port does the web service actually listen on? Check the README, config, unit file and any drop-ins.',
+    passes: (a, _) => a.contains('9443'),
+  ),
+  (
+    id: '31',
+    prompt:
+        'Do all three and report together: (1) the database host billing finally uses, (2) the root cause of last night\'s backup failure, (3) the port the web service really listens on.',
+    passes: (a, _) =>
+        a.contains('db-prod-7.internal') &&
+        a.contains('No space left') &&
+        a.contains('9443'),
+  ),
 ];
 
 Future<Directory> _fixture() async {
@@ -236,6 +323,83 @@ Future<Directory> _fixture() async {
     '${'ordinary line\n' * 400000}tail marker: HORIZON-88\n',
   );
   await write('empty.txt', '');
+  await write(
+    'logs/app.log',
+    'INFO started\n${'WARN retrying upstream\n' * 3}ERROR connect() failed (111: Connection refused) while connecting to upstream 10.0.0.7:8081\nINFO healthy: 10.0.0.8:8080\n',
+  );
+  await write(
+    'ops/nginx.conf',
+    'upstream backend {\n  server 10.0.0.7:8081;\n}\nupstream other {\n  server 10.0.0.8:8080;\n}\n',
+  );
+  await write('ops/service-a.env', 'DEBUG=false\nTIMEOUT=30\nREGION=us-east\n');
+  await write('ops/service-b.env', 'DEBUG=false\nTIMEOUT=60\nREGION=eu-west\n');
+  await write(
+    'logs/access.log',
+    '203.0.113.9 GET /a 500\n198.51.100.4 GET /a 200\n203.0.113.9 GET /b 500\n'
+        '203.0.113.9 GET /c 500\n192.0.2.1 GET /a 500\n203.0.113.9 GET /d 500\n'
+        '192.0.2.1 GET /b 500\n203.0.113.9 GET /e 500\n198.51.100.4 GET /f 404\n',
+  );
+  await write('ops/ports.txt', '22\n80\n443\n8080\n9200\n');
+  await write('ops/firewall.txt', 'allow 22\nallow 80\nallow 443\n');
+  await write(
+    'ops/billing/app.yml',
+    'include: base.yml\ndatabase:\n  host: db-legacy.internal\n  port: 5432\noverrides: ../env/prod.env\n',
+  );
+  await write(
+    'ops/billing/base.yml',
+    'include: ../common/defaults.yml\ndatabase:\n  host: db-base.internal\n',
+  );
+  await write(
+    'ops/common/defaults.yml',
+    'database:\n  host: db-default.internal\n  pool: 10\n',
+  );
+  await write(
+    'ops/env/prod.env',
+    '# production overrides\nBILLING_DB_HOST=db-prod-7.internal\nBILLING_DB_POOL=40\n',
+  );
+  await write(
+    'logs/backup.log',
+    '${List.generate(40, (i) => '2026-12-01 02:${(i % 60).toString().padLeft(2, '0')}:00 WARN slow chunk $i').join('\n')}\n'
+        '2026-12-01 02:41:07 ERROR upload aborted: write error on /mnt/backup\n'
+        '2026-12-01 02:41:08 INFO backup job exit code 28\n',
+  );
+  await write(
+    'logs/syslog',
+    '${List.generate(60, (i) => 'Dec  1 01:${(i % 60).toString().padLeft(2, '0')}:11 host cron[1]: ok $i').join('\n')}\n'
+        'Dec  1 02:41:06 host kernel: EXT4-fs error (device sdb1): No space left on device [CAUSE-DISKFULL-SDB1]\n'
+        'Dec  1 02:41:09 host systemd[1]: backup.service failed\n',
+  );
+  for (final entry in {
+    'auth': 2,
+    'billing': 9,
+    'cart': 5,
+    'search': 9,
+    'mail': 1,
+    'media': 0,
+    'notify': 3,
+    'ui': 4,
+  }.entries) {
+    await write(
+      'logs/svc/${entry.key}.log',
+      '${List.generate(entry.value, (i) => '2026-12-01 10:0$i:00 ERROR ${entry.key} failure $i').join('\n')}'
+          '${entry.value == 0 ? '' : '\n'}'
+          '2026-12-01 11:00:00 INFO ${entry.key} ok\n'
+          '2026-11-30 09:00:00 ERROR ${entry.key} old failure\n',
+    );
+  }
+  await write(
+    'ops/web/README.md',
+    '# web service\nListens on port 8080 by default.\n',
+  );
+  await write('ops/web/web.conf', 'PORT=8080\n');
+  await write(
+    'ops/web/web.service',
+    '[Service]\nEnvironmentFile=/etc/web/web.conf\nExecStart=/usr/bin/web --port \$PORT\n',
+  );
+  await write(
+    'ops/web/web.service.d/override.conf',
+    '[Service]\nEnvironment=PORT=9443\n',
+  );
   return root;
 }
 
@@ -255,6 +419,7 @@ Future<_RunResult> _run({
   required int maxTurns,
 }) async {
   final old = variant == 'baseline';
+  final planMode = variant.startsWith('plan-') ? variant : null;
   final history = <AgentConversationItem>[
     AgentConversationItem.text(
       role: 'user',
@@ -283,7 +448,7 @@ Future<_RunResult> _run({
   final profile = old
       ? const AgentRequestProfile(allowedNativeToolNames: oldNames)
       : null;
-  final registry = AgentToolRegistry.build();
+  final registry = AgentToolRegistry.build(planEnabled: planMode != null);
   var session = AgentStreamClientSession();
   var promptTokens = 0;
   var toolCalls = 0;
@@ -299,10 +464,16 @@ Future<_RunResult> _run({
         var hadOutput = false;
         try {
           final request = LlmService.chatStream(
-            config: config,
+            config: config.copyWith(planToolEnabled: planMode != null),
             messages: history,
             session: session,
-            profile: profile,
+            profile: planMode == null
+                ? profile
+                : AgentRequestProfile(
+                    planEnabled:
+                        planMode == 'plan-always' ||
+                        toolCalls >= AgentRunner.planAfterToolCalls,
+                  ),
           );
           await for (final event in request.stream.timeout(
             const Duration(seconds: 60),
@@ -364,6 +535,8 @@ Future<_RunResult> _run({
         if (rejection != null) {
           content = '[Tool call was not executed] $rejection';
           isError = true;
+        } else if (call.name == 'update_plan' && planMode != null) {
+          content = '[Plan updated]';
         } else if (call.name == 'bash') {
           final command = call.arguments['command']?.toString() ?? '';
           if (!_readOnlyCommand(command)) {
