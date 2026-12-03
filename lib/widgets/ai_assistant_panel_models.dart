@@ -338,6 +338,10 @@ class _WriteProposal {
   /// as a concurrency token in the commit call.
   final FileWritePreview preview;
 
+  /// Current file content when overwriting and small enough to read; lets the
+  /// card show a line diff instead of only the new content. Null otherwise.
+  final String? previousContent;
+
   /// Generation counter snapshot.  If the user fires off a new agent
   /// request before clicking Apply, `_AiAssistantOverlayState._generation`
   /// bumps and this proposal becomes stale — clicks are silently
@@ -360,6 +364,7 @@ class _WriteProposal {
     required this.content,
     required this.preview,
     required this.agentGeneration,
+    this.previousContent,
   });
 }
 

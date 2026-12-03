@@ -151,6 +151,65 @@ should not be written
     );
   });
 
+  testWidgets('overwriting an existing file shows a line diff before Apply', (
+    tester,
+  ) async {
+    final http = _QueuedHttpOverrides([
+      _sseForToolCalls([
+        {
+          'index': 0,
+          'id': 'call_write',
+          'function': {
+            'name': 'write_file',
+            'arguments': jsonEncode({
+              'path': '/fixture/sample.txt',
+              'content': 'target fixed\n',
+            }),
+          },
+        },
+      ]),
+      _sseForText('Done.'),
+    ]);
+    final files = _MemoryFileSystemAdapter()..existing = true;
+    await _mountAgent(tester, http, files);
+    await _sendTask(tester, 'Fix the marker');
+    expect(find.text('OVERWRITE'), findsOneWidget);
+    await tester.ensureVisible(find.text('Show diff'));
+    await tester.tap(find.text('Show diff'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('- target marker', findRichText: true),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('+ target fixed', findRichText: true),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('creating a new file shows content, not a diff', (tester) async {
+    final http = _QueuedHttpOverrides([
+      _sseForToolCalls([
+        {
+          'index': 0,
+          'id': 'call_write',
+          'function': {
+            'name': 'write_file',
+            'arguments': jsonEncode({
+              'path': '/fixture/new.txt',
+              'content': 'hello\n',
+            }),
+          },
+        },
+      ]),
+      _sseForText('Done.'),
+    ]);
+    await _mountAgent(tester, http, _MemoryFileSystemAdapter());
+    await _sendTask(tester, 'Create it');
+    expect(find.text('Show content'), findsOneWidget);
+    expect(find.text('Show diff'), findsNothing);
+  });
+
   testWidgets('approved native edit resumes its original tool call', (
     tester,
   ) async {
@@ -1004,6 +1063,7 @@ class _MemoryFileSystemAdapter implements FileSystemAdapter {
   String? writtenContent;
   final writtenContents = <String>[];
   Future<void>? previewWaiter;
+  bool existing = false;
 
   @override
   String get label => 'fixture';
@@ -1017,7 +1077,11 @@ class _MemoryFileSystemAdapter implements FileSystemAdapter {
   @override
   Future<FileWritePreview> preview(String path) async {
     await previewWaiter;
-    return FileWritePreview(resolvedPath: path, exists: false, existingSize: 0);
+    return FileWritePreview(
+      resolvedPath: path,
+      exists: existing,
+      existingSize: existing ? 14 : 0,
+    );
   }
 
   @override

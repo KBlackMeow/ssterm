@@ -309,48 +309,51 @@ class _EditProposalCardState extends State<_EditProposalCard> {
     return _buildDiffLine((item as _DiffLineItem).line, fg, dim);
   }
 
-  Widget _buildDiffLine(DiffLine line, Color fg, Color dim) {
-    final (bg, prefix, textColor) = switch (line.kind) {
-      DiffLineKind.removed => (
-        const Color(0x33FF6E67),
-        '-',
-        const Color(0xFFFF8A85),
-      ),
-      DiffLineKind.added => (
-        const Color(0x3398C379),
-        '+',
-        const Color(0xFFA8D6A0),
-      ),
-      DiffLineKind.equal => (Colors.transparent, ' ', dim),
-    };
-    final lineNo =
-        line.oldLineNo?.toString() ?? line.newLineNo?.toString() ?? '';
-    return Container(
-      color: bg,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      child: Text.rich(
-        TextSpan(
-          children: [
-            TextSpan(
-              text: '${lineNo.padLeft(5)}  ',
-              style: TextStyle(
-                color: dim.withValues(alpha: 0.6),
-                fontSize: 11,
-                fontFamily: 'JetBrainsMono',
-              ),
+  Widget _buildDiffLine(DiffLine line, Color fg, Color dim) =>
+      _diffLineRow(line, fg, dim);
+}
+
+/// One rendered line of a diff; shared by the edit and write cards.
+Widget _diffLineRow(DiffLine line, Color fg, Color dim) {
+  final (bg, prefix, textColor) = switch (line.kind) {
+    DiffLineKind.removed => (
+      const Color(0x33FF6E67),
+      '-',
+      const Color(0xFFFF8A85),
+    ),
+    DiffLineKind.added => (
+      const Color(0x3398C379),
+      '+',
+      const Color(0xFFA8D6A0),
+    ),
+    DiffLineKind.equal => (Colors.transparent, ' ', dim),
+  };
+  final lineNo = line.oldLineNo?.toString() ?? line.newLineNo?.toString() ?? '';
+  return Container(
+    color: bg,
+    padding: const EdgeInsets.symmetric(horizontal: 8),
+    child: Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: '${lineNo.padLeft(5)}  ',
+            style: TextStyle(
+              color: dim.withValues(alpha: 0.6),
+              fontSize: 11,
+              fontFamily: 'JetBrainsMono',
             ),
-            TextSpan(
-              text: '$prefix ${line.text}',
-              style: TextStyle(
-                color: textColor,
-                fontSize: 12,
-                fontFamily: 'JetBrainsMono',
-                height: 1.4,
-              ),
+          ),
+          TextSpan(
+            text: '$prefix ${line.text}',
+            style: TextStyle(
+              color: textColor,
+              fontSize: 12,
+              fontFamily: 'JetBrainsMono',
+              height: 1.4,
             ),
-          ],
-        ),
+          ),
+        ],
       ),
-    );
-  }
+    ),
+  );
 }
