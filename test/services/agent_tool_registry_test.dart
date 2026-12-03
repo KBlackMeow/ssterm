@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ssterm/models/agent_config.dart';
 import 'package:ssterm/services/agent_tool_contract.dart';
 import 'package:ssterm/services/agent_tool_registry.dart';
 import 'package:ssterm/models/mcp_server_config.dart';
@@ -194,5 +195,20 @@ void main() {
       call.arguments['tool'],
       'send/message-with-a-name-that-is-far-too-long-for-provider-function-limits',
     );
+  });
+
+  test('update_plan is advertised only when planning is enabled', () {
+    expect(AgentToolRegistry.build().byName('update_plan'), isNull);
+    expect(
+      AgentToolRegistry.build(planEnabled: true).byName('update_plan'),
+      isNotNull,
+    );
+  });
+
+  test('plan tool setting defaults on and survives a JSON round trip', () {
+    expect(AgentConfig().planToolEnabled, isTrue);
+    expect(AgentConfig.fromJson({}).planToolEnabled, isTrue);
+    final off = AgentConfig().copyWith(planToolEnabled: false);
+    expect(AgentConfig.fromJson(off.toJson()).planToolEnabled, isFalse);
   });
 }

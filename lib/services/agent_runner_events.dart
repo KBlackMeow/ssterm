@@ -107,3 +107,15 @@ final class AgentSkillLoaded extends AgentRunnerEvent {
   final String description;
   final bool loaded;
 }
+
+/// One step of the model's own task checklist (`update_plan`).
+final class AgentPlanStep {
+  const AgentPlanStep(this.step, this.status);
+  final String step;
+  final String status;
+}
+
+final class AgentPlanUpdated extends AgentRunnerEvent {
+  const AgentPlanUpdated(this.steps);
+  final List<AgentPlanStep> steps;
+}

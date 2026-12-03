@@ -689,6 +689,11 @@ class AgentConfig {
   /// 关闭开关不会删除密钥。
   bool webSearchEnabled;
 
+  /// Offer the `update_plan` checklist tool once a run proves multi-step.
+  /// Evals on two cheap models showed they never call it, at no measurable
+  /// token cost; stronger models are expected to use it.
+  bool planToolEnabled;
+
   /// 是否允许模型提出文件写入/编辑提案。开启只开放提案能力；
   /// 每个文件仍需用户在界面点击应用后才会写入磁盘。
   bool fileWriteEnabled;
@@ -713,6 +718,7 @@ class AgentConfig {
     List<ProviderConfig>? providers,
     this.markdownEnabled = true,
     this.webSearchEnabled = false,
+    this.planToolEnabled = true,
     this.fileWriteEnabled = true,
     this.enabledSkills,
     DangerousCommandsPolicy? dangerousPolicy,
@@ -751,6 +757,7 @@ class AgentConfig {
     'providers': providers.map((p) => p.toJson()).toList(),
     'markdownEnabled': markdownEnabled,
     'webSearchEnabled': webSearchEnabled,
+    'planToolEnabled': planToolEnabled,
     'fileWriteEnabled': fileWriteEnabled,
     // Serialise as a sorted list so the JSON diff stays stable across
     // saves (toggling unrelated settings shouldn't reshuffle this).
@@ -859,6 +866,7 @@ class AgentConfig {
       // key the user must explicitly provide.
       markdownEnabled: json['markdownEnabled'] as bool? ?? true,
       webSearchEnabled: json['webSearchEnabled'] as bool? ?? false,
+      planToolEnabled: json['planToolEnabled'] as bool? ?? true,
       fileWriteEnabled: json['fileWriteEnabled'] as bool? ?? true,
       enabledSkills: parsedEnabledSkills,
       // Missing key (old config) → DangerousCommandsPolicy() defaults
@@ -883,6 +891,7 @@ class AgentConfig {
     List<ProviderConfig>? providers,
     bool? markdownEnabled,
     bool? webSearchEnabled,
+    bool? planToolEnabled,
     bool? fileWriteEnabled,
     Set<String>? enabledSkills,
     bool resetEnabledSkills = false,
@@ -900,6 +909,7 @@ class AgentConfig {
     providers: providers ?? List.of(this.providers),
     markdownEnabled: markdownEnabled ?? this.markdownEnabled,
     webSearchEnabled: webSearchEnabled ?? this.webSearchEnabled,
+    planToolEnabled: planToolEnabled ?? this.planToolEnabled,
     fileWriteEnabled: fileWriteEnabled ?? this.fileWriteEnabled,
     enabledSkills: resetEnabledSkills
         ? null

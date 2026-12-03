@@ -34,6 +34,9 @@ extension _AgentSettingsExt on _SettingsPageState {
         _sectionTitle('File Write'),
         _buildFileWriteSection(),
         const SizedBox(height: 16),
+        _sectionTitle('Planning'),
+        _buildPlanSection(),
+        const SizedBox(height: 16),
         Row(
           children: [
             Expanded(child: _sectionTitle('Providers')),
@@ -558,6 +561,30 @@ extension _AgentSettingsExt on _SettingsPageState {
     );
   }
 
+  // ── Planning section ──────────────────────────────────────────────────
+  Widget _buildPlanSection() {
+    return _consoleSurface(
+      child: SwitchListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+        dense: true,
+        title: const Text(
+          'Enable task checklist (`update_plan`)',
+          style: TextStyle(color: _kFg, fontSize: 13),
+        ),
+        subtitle: const Text(
+          'After a few tool calls, lets the agent keep a step checklist for '
+          'multi-step tasks. Shown in chat and updated in place. Some '
+          'smaller models never use it; it costs no tokens until offered.',
+          style: TextStyle(color: _kFgMuted, fontSize: 11, height: 1.3),
+        ),
+        value: _agentConfig.planToolEnabled,
+        activeThumbColor: _kAccent,
+        onChanged: (v) =>
+            _agentApply(_agentConfig.copyWith(planToolEnabled: v)),
+      ),
+    );
+  }
+
   Widget _buildDefaultProviderSection() {
     final enabledProviders = _agentConfig.providers
         .where((p) => p.enabled)
@@ -896,6 +923,7 @@ extension _AgentSettingsExt on _SettingsPageState {
       webSearchEnabled: false,
       fileWriteEnabled: false,
       mcpEnabled: false,
+      planToolEnabled: false,
       enabledSkills: {},
     );
     setState(() {

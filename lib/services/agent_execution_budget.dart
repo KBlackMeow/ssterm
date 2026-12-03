@@ -14,6 +14,20 @@ class AgentExecutionBudget {
        assert(maxElapsed == null || !maxElapsed.isNegative),
        _startedAt = startedAt ?? DateTime.now();
 
+  /// Conservative per-run limits for interactive use. Reaching one stops the
+  /// run; the user's next message starts a new run with a fresh budget.
+  static const defaultMaxModelRequests = 50;
+  static const defaultMaxShellCalls = 30;
+  static const defaultMaxElapsed = Duration(minutes: 15);
+
+  factory AgentExecutionBudget.standard({DateTime? startedAt}) =>
+      AgentExecutionBudget(
+        maxModelRequests: defaultMaxModelRequests,
+        maxShellCalls: defaultMaxShellCalls,
+        maxElapsed: defaultMaxElapsed,
+        startedAt: startedAt,
+      );
+
   /// Null disables the corresponding budget limit.
   final int? maxModelRequests;
   final int? maxShellCalls;

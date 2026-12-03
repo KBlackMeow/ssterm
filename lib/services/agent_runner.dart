@@ -290,9 +290,12 @@ class AgentRunner {
       if (isCancelled) break;
       AgentToolExecution execution;
       try {
-        execution = call.name == 'use_skill'
-            ? await _active(_loadSkill(call))
-            : await _active(executeTool(call, this));
+        toolCallCount++;
+        execution = switch (call.name) {
+          'use_skill' => await _active(_loadSkill(call)),
+          'update_plan' => _updatePlan(call),
+          _ => await _active(executeTool(call, this)),
+        };
       } on _RunCancelled {
         rethrow;
       } catch (error) {
@@ -337,6 +340,42 @@ class AgentRunner {
     model.close();
   }
 
+  /// Tool calls started in this run. The host uses it to advertise
+  /// `update_plan` only once a task has proven to be multi-step.
+  int toolCallCount = 0;
+
+  /// The model's latest checklist; replaced wholesale by each `update_plan`.
+  List<AgentPlanStep> plan = const [];
+
+  static const planAfterToolCalls = 3;
+
+  AgentToolExecution _updatePlan(AgentToolCall call) {
+    final raw = call.arguments['steps'];
+    final steps = <AgentPlanStep>[
+      if (raw is List)
+        for (final item in raw)
+          if (item is Map && item['step'] is String && item['status'] is String)
+            AgentPlanStep(item['step'] as String, item['status'] as String),
+    ];
+    final inProgress = steps.where((s) => s.status == 'in_progress').length;
+    if (steps.isEmpty || inProgress > 1) {
+      return AgentToolExecution.completed(
+        AgentToolResult(
+          toolCallId: call.id,
+          content: steps.isEmpty
+              ? '[Plan rejected] steps must be a non-empty list.'
+              : '[Plan rejected] at most one step may be in_progress.',
+          isError: true,
+        ),
+      );
+    }
+    plan = List.unmodifiable(steps);
+    _emit(AgentPlanUpdated(plan));
+    return AgentToolExecution.completed(
+      AgentToolResult(toolCallId: call.id, content: '[Plan updated]'),
+    );
+  }
+
   Future<AgentToolExecution> _loadSkill(AgentToolCall call) async {
     final id = call.arguments['skill_id'] as String;
     final body = skills.containsKey(id) && loadSkill != null
@@ -379,7 +418,10 @@ class AgentRunner {
       AgentBudgetLimit.shellCalls => 'shell command limit reached',
       AgentBudgetLimit.elapsed => 'time limit reached',
     };
-    _stop('[Agent run stopped] $reason.');
+    _stop(
+      '[Agent run stopped] $reason. '
+      'Send a follow-up message such as "continue" to resume with a fresh budget.',
+    );
   }
 
   void _stop(String text) {

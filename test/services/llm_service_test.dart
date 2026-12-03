@@ -691,6 +691,17 @@ Done.
       expect(prompt, contains('<host_environment>'));
     });
 
+    test('planning rule appears only when the plan tool is enabled', () {
+      final off = LlmService.systemPromptFor(enabledSkillIds: {});
+      final on = LlmService.systemPromptFor(
+        enabledSkillIds: {},
+        planToolEnabled: true,
+      );
+      expect(off, isNot(contains('update_plan')));
+      expect(on, contains('<planning>'));
+      expect(on, contains('update_plan'));
+    });
+
     test('repeated calls reuse the cached prompt', () {
       final a = LlmService.systemPromptFor(enabledSkillIds: {});
       final b = LlmService.systemPromptFor(enabledSkillIds: {});
