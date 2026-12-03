@@ -3,6 +3,7 @@
 library;
 
 import '../models/agent_config.dart';
+import 'command_readonly.dart';
 import 'command_safety.dart';
 
 /// 命令执行策略使用的严重级别：普通命令可按模式自动运行，
@@ -124,6 +125,14 @@ class CommandRisk {
           }
         }
         if (hostLevel == CommandRiskLevel.warning) break;
+      }
+      // The deny-list above is short; trust a `normal` label only for
+      // commands the host can prove are read-only.
+      if (hostLevel == CommandRiskLevel.normal &&
+          !CommandReadOnly.isReadOnly(command)) {
+        hostLevel = CommandRiskLevel.warning;
+        hostReason =
+            'Not verified as read-only; may change files or system state';
       }
     }
 
