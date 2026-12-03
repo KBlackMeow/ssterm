@@ -21,6 +21,7 @@ import '../services/agent_context_budget.dart';
 import '../services/agent_execution_budget.dart';
 import '../services/agent_model.dart';
 import '../services/agent_runner.dart';
+import '../services/file_backup_service.dart';
 import '../services/agent_session_store.dart';
 import '../services/agent_session_registry.dart';
 import '../services/agent_output_store.dart';
@@ -107,6 +108,7 @@ class AiAssistantOverlay extends StatefulWidget {
     this.terminalBackground,
     this.terminalLineHeight,
     this.fileSystemAdapter,
+    this.fileBackupService,
     this.executionEnvironment,
     this.initialPosition = AiPanelPosition.right,
     this.initialSize,
@@ -165,6 +167,10 @@ class AiAssistantOverlay extends StatefulWidget {
   /// Reconstructed by the host on every build so a tab switch
   /// immediately swaps the adapter the next Apply click will use.
   final FileSystemAdapter? fileSystemAdapter;
+
+  /// Saves the previous version of a file before an approved write or edit
+  /// overwrites it. Null uses the default store under `~/.ssterm/backups`.
+  final FileBackupService? fileBackupService;
 
   /// Per-tab command environment supplied to the first agent turn. This is
   /// distinct from the OS that runs the Flutter UI (for example, WSL on a

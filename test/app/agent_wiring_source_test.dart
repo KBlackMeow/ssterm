@@ -116,4 +116,27 @@ void main() {
       expect(source, contains('AgentPlanUpdated'));
     },
   );
+
+  test('both write and edit apply paths back up before committing', () {
+    final source = File(
+      'lib/widgets/ai_assistant_panel_tooling.dart',
+    ).readAsStringSync().replaceAll(RegExp(r'\s+'), ' ');
+    const call = '(widget.fileBackupService ?? FileBackupService()) .backup(';
+    final normalized = source.replaceAll(
+      'FileBackupService()) .backup(',
+      'FileBackupService()).backup(',
+    );
+    const needle = '(widget.fileBackupService ?? FileBackupService()).backup(';
+    expect(needle.allMatches(normalized), hasLength(2), reason: call);
+    for (final commit in ['proposal.content,', 'proposal.newContent,']) {
+      final commitAt = normalized.indexOf(commit);
+      final backupAt = normalized.lastIndexOf(needle, commitAt);
+      expect(backupAt, isNonNegative, reason: commit);
+      expect(
+        normalized.substring(backupAt, commitAt).contains('adapter.commit('),
+        isTrue,
+        reason: 'backup must precede commit for $commit',
+      );
+    }
+  });
 }

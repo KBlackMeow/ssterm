@@ -310,6 +310,13 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
       } else {
         setState(() => proposal.state = _WriteProposalState.applying);
         try {
+          final backup = await (widget.fileBackupService ?? FileBackupService())
+              .backup(
+                adapterLabel: adapter.label,
+                path: proposal.resolvedPath,
+                exists: proposal.preview.exists,
+                readCurrent: () => adapter.readContent(proposal.requestedPath),
+              );
           final result = await adapter.commit(
             proposal.requestedPath,
             proposal.content,
@@ -319,8 +326,12 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
           setState(() {
             proposal.state = _WriteProposalState.applied;
             proposal.result = result;
+            proposal.outcomeMessage = backup.cardNote;
           });
-          envelope = FileWriteService.formatSuccessForLlm(result);
+          envelope = FileWriteService.formatSuccessForLlm(
+            result,
+            backupLine: backup.envelopeLine,
+          );
           _logAgent(
             'file_write_applied bytes=${result.bytesWritten} '
             'created=${result.created} path=${_logQuote(result.resolvedPath)}',
@@ -568,6 +579,13 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
       } else {
         setState(() => proposal.state = _EditProposalState.applying);
         try {
+          final backup = await (widget.fileBackupService ?? FileBackupService())
+              .backup(
+                adapterLabel: adapter.label,
+                path: proposal.resolvedPath,
+                exists: true,
+                readCurrent: () async => proposal.currentContent,
+              );
           final result = await adapter.commit(
             proposal.requestedPath,
             proposal.newContent,
@@ -577,10 +595,12 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
           setState(() {
             proposal.state = _EditProposalState.applied;
             proposal.result = result;
+            proposal.outcomeMessage = backup.cardNote;
           });
           envelope = FileEditService.formatSuccessForLlm(
             proposal.matchCount,
             result,
+            backupLine: backup.envelopeLine,
           );
           _logAgent(
             'file_edit_applied matches=${proposal.matchCount} '
