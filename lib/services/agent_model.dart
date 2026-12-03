@@ -17,10 +17,15 @@ class LlmAgentModel implements AgentModel {
     this.config, {
     AgentStreamClientSession? session,
     String? conversationId,
+    this.planEnabled,
   }) : _session =
            session ?? AgentStreamClientSession(conversationId: conversationId);
 
   final AgentConfig config;
+
+  /// Evaluated per request so a run can start advertising `update_plan` once
+  /// it proves multi-step.
+  final bool Function()? planEnabled;
   final AgentStreamClientSession _session;
   void Function()? _cancel;
 
@@ -30,6 +35,9 @@ class LlmAgentModel implements AgentModel {
       config: config,
       messages: messages,
       session: _session,
+      profile: planEnabled == null
+          ? null
+          : AgentRequestProfile(planEnabled: planEnabled!()),
     );
     _cancel = request.cancel;
     try {

@@ -50,6 +50,83 @@ AgentRunner _runner(AgentConfig config, {List<String>? executed}) =>
 
 void main() {
   test(
+    'provider request advertises update_plan only after 3 tool calls',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final toolNames = <List<String>>[];
+      server.listen((request) async {
+        final body =
+            jsonDecode(await utf8.decoder.bind(request).join())
+                as Map<String, dynamic>;
+        toolNames.add([
+          for (final t in (body['tools'] as List? ?? const []))
+            (t as Map)['function']['name'] as String,
+        ]);
+        final calls = (body['messages'] as List)
+            .where((m) => m['role'] == 'tool')
+            .length;
+        request.response.headers.contentType = ContentType(
+          'text',
+          'event-stream',
+        );
+        final delta = calls < 3
+            ? {
+                'tool_calls': [
+                  {
+                    'index': 0,
+                    'id': 'c$calls',
+                    'type': 'function',
+                    'function': {
+                      'name': 'bash',
+                      'arguments': jsonEncode({
+                        'command': 'pwd',
+                        'reason': 'Inspect',
+                        'risk_level': 'normal',
+                        'risk_reason': 'Read only',
+                      }),
+                    },
+                  },
+                ],
+              }
+            : {'content': 'done'};
+        request.response.write(
+          'data: ${jsonEncode({
+            'choices': [
+              {'delta': delta, 'finish_reason': calls < 3 ? 'tool_calls' : 'stop'},
+            ],
+          })}\n\ndata: [DONE]\n\n',
+        );
+        await request.response.close();
+      });
+      final config = _config('http://127.0.0.1:${server.port}/v1');
+      late final AgentRunner runner;
+      runner = AgentRunner(
+        history: AgentConversationHistory()
+          ..add(AgentConversationItem.text(role: 'user', content: 'go')),
+        model: LlmAgentModel(
+          config,
+          planEnabled: () =>
+              runner.toolCallCount >= AgentRunner.planAfterToolCalls,
+        ),
+        registry: AgentToolRegistry.build,
+        contextBudget: AgentContextBudget.forContextWindow(128000),
+        executeTool: (call, _) async => AgentToolExecution.completed(
+          AgentToolResult(toolCallId: call.id, content: '/workspace'),
+        ),
+        delay: (_) async {},
+      );
+      await runner.run();
+      expect(toolNames, hasLength(4));
+      expect(
+        toolNames.take(3).every((n) => !n.contains('update_plan')),
+        isTrue,
+      );
+      expect(toolNames.last, contains('update_plan'));
+    },
+  );
+
+  test(
     'real HTTP runner retries 429 and replays a mixed batch in original order',
     () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

@@ -18,6 +18,7 @@ import '../services/command_feedback_formatter.dart';
 import '../services/background_command_executor.dart'
     show CommandExecutionUpdateListener, CommandSilenceDecider;
 import '../services/agent_context_budget.dart';
+import '../services/agent_execution_budget.dart';
 import '../services/agent_model.dart';
 import '../services/agent_runner.dart';
 import '../services/agent_session_store.dart';
@@ -226,6 +227,9 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
   var _autoExecute = false;
   String? _agentLoopStatus;
   AgentRunner? _agentRunner;
+
+  /// The chat entry showing the model's current `update_plan` checklist.
+  _ChatMessage? _planMessage;
   int _generation = 0;
 
   /// The `_QuestionProposal` currently awaiting an answer (option tap OR
@@ -292,6 +296,7 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
     _generation++;
     _agentRunner?.cancel();
     _agentRunner = null;
+    _planMessage = null;
     _cancelPendingAgentPrompts();
     _agentController.dispose();
     _scrollController.dispose();
@@ -395,6 +400,7 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
     _generation++;
     _agentRunner?.cancel();
     _agentRunner = null;
+    _planMessage = null;
     _cancelPendingAgentPrompts();
     // If the turn was interrupted between the model emitting a native tool
     // call and the loop recording its result, the conversation history ends

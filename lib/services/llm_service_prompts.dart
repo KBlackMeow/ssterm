@@ -4,15 +4,22 @@ part of 'llm_service.dart';
 String _buildSystemPrompt({
   Set<String>? enabledSkillIds,
   bool fileWriteEnabled = false,
+  bool planToolEnabled = false,
 }) {
   final parts = <String>[_nativeSystemPromptBase];
   if (SkillService.filterEnabled(enabledSkillIds).isNotEmpty) {
     parts.add(_buildSkillsBlock(enabledSkillIds));
   }
   if (fileWriteEnabled) parts.add(_nativeMutatingToolsPrompt);
+  if (planToolEnabled) parts.add(_planToolPrompt);
   parts.add(_buildHostBlock());
   return parts.join('\n\n');
 }
+
+const _planToolPrompt = '''
+<planning>
+If an `update_plan` tool is available and the task needs three or more distinct steps, call it with the full step list before continuing, and again whenever a step finishes (exactly one step in_progress). Skip it for simple questions.
+</planning>''';
 
 const _nativeSystemPromptBase = '''
 <role>

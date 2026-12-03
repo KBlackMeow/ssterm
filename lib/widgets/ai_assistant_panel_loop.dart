@@ -41,14 +41,22 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
     await SkillService.startupReady;
     if (!mounted || gen != _generation) return;
     final turnId = ++_agentTurnSeq;
-    final runner = AgentRunner(
+    _planMessage = null;
+    late final AgentRunner runner;
+    runner = AgentRunner(
       history: _conversationHistory,
-      model: LlmAgentModel(config, conversationId: _sessionStore.sessionId),
+      model: LlmAgentModel(
+        config,
+        conversationId: _sessionStore.sessionId,
+        planEnabled: () =>
+            runner.toolCallCount >= AgentRunner.planAfterToolCalls,
+      ),
       contextBudget: AgentContextBudget.forContextWindow(
         config.resolvedModel == null
             ? null
             : config.current?.modelContextWindows[config.resolvedModel],
       ),
+      budget: AgentExecutionBudget.standard(),
       lastPromptTokenCount: _lastAgentPromptTokenCount,
       registry: () => AgentToolRegistry.build(
         webSearchEnabled: config.webSearchEnabled,
@@ -56,6 +64,9 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
         skillsEnabled: SkillService.filterEnabled(
           config.enabledSkills,
         ).isNotEmpty,
+        planEnabled:
+            config.planToolEnabled &&
+            runner.toolCallCount >= AgentRunner.planAfterToolCalls,
         mcpTools: config.mcpEnabled ? McpService.allTools : const [],
         imageInputEnabled:
             config.current == null ||
@@ -101,6 +112,18 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
       executionEnvironment: widget.executionEnvironment,
       now: DateTime.now(),
     );
+  }
+
+  static String _planMarkdown(List<AgentPlanStep> steps) {
+    final lines = [
+      for (final s in steps)
+        switch (s.status) {
+          'completed' => '- [x] ${s.step}',
+          'in_progress' => '- [ ] **${s.step}** (in progress)',
+          _ => '- [ ] ${s.step}',
+        },
+    ];
+    return '**Plan**\n\n${lines.join('\n')}';
   }
 
   void _markAgentBusy() => setState(() => _agentBusy = true);
@@ -217,6 +240,20 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
           setState(() => _agentLoopStatus = text);
         case AgentNotice(:final text):
           setState(() => _messages.add(_ChatMessage.notice(text)));
+        case AgentPlanUpdated(:final steps):
+          final text = _planMarkdown(steps);
+          setState(() {
+            final old = _planMessage == null
+                ? -1
+                : _messages.indexOf(_planMessage!);
+            final next = _ChatMessage.notice(text);
+            if (old >= 0) {
+              _messages[old] = next;
+            } else {
+              _messages.add(next);
+            }
+            _planMessage = next;
+          });
         case AgentSkillLoaded(:final id, :final description, :final loaded):
           setState(() {
             _agentLoopStatus = loaded

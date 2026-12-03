@@ -78,6 +78,7 @@ AgentRunner _runner(
   contextBudget: AgentContextBudget.forContextWindow(128000),
   registry: () => AgentToolRegistry.build(
     skillsEnabled: true,
+    planEnabled: true,
     fileWriteEnabled: true,
     webSearchEnabled: true,
   ),
@@ -93,6 +94,72 @@ AgentRunner _runner(
 );
 
 void main() {
+  test(
+    'update_plan is handled by the runner and surfaces the checklist',
+    () async {
+      final model = _script([
+        _tools([
+          _call('p1', 'update_plan', {
+            'steps': [
+              {'step': 'read logs', 'status': 'completed'},
+              {'step': 'fix config', 'status': 'in_progress'},
+              {'step': 'verify', 'status': 'pending'},
+            ],
+          }),
+        ]),
+        _done(),
+      ]);
+      final hostCalls = <String>[];
+      final runner = _runner(
+        model,
+        execute: (call, _) async {
+          hostCalls.add(call.name);
+          return AgentToolExecution.completed(
+            AgentToolResult(toolCallId: call.id, content: 'x'),
+          );
+        },
+      );
+      final events = <AgentRunnerEvent>[];
+      runner.subscribe(events.add);
+      await runner.run();
+      expect(hostCalls, isEmpty);
+      expect(runner.plan.map((s) => s.status), [
+        'completed',
+        'in_progress',
+        'pending',
+      ]);
+      expect(events.whereType<AgentPlanUpdated>(), hasLength(1));
+      expect(runner.toolCallCount, 1);
+      expect(
+        model.requests.last.last.toolResults.single.content,
+        '[Plan updated]',
+      );
+    },
+  );
+
+  test(
+    'update_plan rejects an empty list or several in-progress steps',
+    () async {
+      final model = _script([
+        _tools([
+          _call('p1', 'update_plan', {
+            'steps': [
+              {'step': 'a', 'status': 'in_progress'},
+              {'step': 'b', 'status': 'in_progress'},
+            ],
+          }),
+        ]),
+        _done(),
+      ]);
+      final runner = _runner(model);
+      await runner.run();
+      expect(runner.plan, isEmpty);
+      final result = model.requests.last.last.toolResults.single;
+      expect(result.isError, isTrue);
+      expect(result.content, contains('at most one step'));
+    },
+  );
+
   test(
     'runs without a widget and exposes immutable streaming snapshots',
     () async {
@@ -505,6 +572,7 @@ void main() {
       runner.history.last.content,
       contains('model request limit reached'),
     );
+    expect(runner.history.last.content, contains('"continue"'));
   });
 
   test(

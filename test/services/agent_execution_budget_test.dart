@@ -3,6 +3,30 @@ import 'package:ssterm/services/agent_execution_budget.dart';
 
 void main() {
   group('AgentExecutionBudget', () {
+    test('standard budget stops at 50 requests, 30 shells, 15 minutes', () {
+      final start = DateTime(2026);
+      final budget = AgentExecutionBudget.standard(startedAt: start);
+      for (var i = 0; i < 50; i++) {
+        expect(budget.consumeModelRequest(start), isNull);
+      }
+      expect(
+        budget.consumeModelRequest(start)?.limit,
+        AgentBudgetLimit.modelRequests,
+      );
+      for (var i = 0; i < 30; i++) {
+        expect(budget.consumeShellCall(start), isNull);
+      }
+      expect(
+        budget.consumeShellCall(start)?.limit,
+        AgentBudgetLimit.shellCalls,
+      );
+      final late = AgentExecutionBudget.standard(startedAt: start);
+      expect(
+        late.consumeModelRequest(start.add(const Duration(minutes: 16)))?.limit,
+        AgentBudgetLimit.elapsed,
+      );
+    });
+
     test('has no model, shell, or elapsed limit by default', () {
       final startedAt = DateTime(2026);
       final budget = AgentExecutionBudget(startedAt: startedAt);

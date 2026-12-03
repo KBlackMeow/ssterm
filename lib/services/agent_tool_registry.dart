@@ -61,6 +61,7 @@ class AgentToolRegistry {
     bool webSearchEnabled = false,
     bool fileWriteEnabled = false,
     bool skillsEnabled = false,
+    bool planEnabled = false,
     bool imageInputEnabled = true,
     Iterable<McpTool> mcpTools = const [],
   }) {
@@ -199,6 +200,34 @@ class AgentToolRegistry {
           },
         ),
       ]);
+    }
+    if (planEnabled) {
+      definitions.add(
+        const AgentToolDefinition(
+          name: 'update_plan',
+          description:
+              'Track progress on a task that needs several steps. Send the '
+              'full step list every time; keep exactly one step in_progress '
+              'and mark steps completed as soon as they are done.',
+          parameters: {
+            'steps': AgentToolParameter.array(
+              required: true,
+              items: {
+                'type': 'object',
+                'properties': {
+                  'step': {'type': 'string'},
+                  'status': {
+                    'type': 'string',
+                    'enum': ['pending', 'in_progress', 'completed'],
+                  },
+                },
+                'required': ['step', 'status'],
+                'additionalProperties': false,
+              },
+            ),
+          },
+        ),
+      );
     }
     if (skillsEnabled) {
       definitions.add(

@@ -9,7 +9,10 @@ void main() {
     expect(source, contains('_executeAgentCommand'));
 
     final overlayStart = source.indexOf('Widget _buildAgentOverlay(');
-    final overlayEnd = source.indexOf('\n  Widget _buildPrimaryContent(', overlayStart);
+    final overlayEnd = source.indexOf(
+      '\n  Widget _buildPrimaryContent(',
+      overlayStart,
+    );
     expect(overlayStart, isNonNegative);
     expect(overlayEnd, greaterThan(overlayStart));
     final overlayWiring = source.substring(overlayStart, overlayEnd);
@@ -91,4 +94,26 @@ void main() {
     expect(source, isNot(contains('already cleaned of ANSI')));
     expect(source, contains('may still contain ANSI escape sequences'));
   });
+
+  test('panel runs every agent task under the standard execution budget', () {
+    final source = File(
+      'lib/widgets/ai_assistant_panel_loop.dart',
+    ).readAsStringSync();
+    expect(source, contains('budget: AgentExecutionBudget.standard()'));
+  });
+
+  test(
+    'panel advertises update_plan only when enabled and after the run proves multi-step',
+    () {
+      final source = File(
+        'lib/widgets/ai_assistant_panel_loop.dart',
+      ).readAsStringSync();
+      expect(source, contains('config.planToolEnabled'));
+      expect(
+        source,
+        contains('runner.toolCallCount >= AgentRunner.planAfterToolCalls'),
+      );
+      expect(source, contains('AgentPlanUpdated'));
+    },
+  );
 }
