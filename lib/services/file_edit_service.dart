@@ -118,13 +118,18 @@ class FileEditService {
         '"replace_all": true to replace all $count occurrences.';
   }
 
-  static String formatSuccessForLlm(int matchCount, FileWriteResult r) {
+  static String formatSuccessForLlm(
+    int matchCount,
+    FileWriteResult r, {
+    String? backupLine,
+  }) {
     final mtime = r.mtime?.toIso8601String() ?? '-';
     return '[File edited]\n'
         'path: ${r.resolvedPath}\n'
         'edits: $matchCount\n'
         'bytes: ${r.bytesWritten}\n'
-        'mtime: $mtime';
+        'mtime: $mtime'
+        '${backupLine == null ? '' : '\n$backupLine'}';
   }
 
   static String formatRejectionForLlm(String path, {String? reason}) {

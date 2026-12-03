@@ -1171,14 +1171,15 @@ class FileWriteService {
   /// after the user clicks Apply.  Mirrors the `[Command executed]` /
   /// `[Web search results]` envelope shape so the model treats it as
   /// "tool output" uniformly.
-  static String formatSuccessForLlm(FileWriteResult r) {
+  static String formatSuccessForLlm(FileWriteResult r, {String? backupLine}) {
     final created = r.created ? 'true' : 'false';
     final mtime = r.mtime?.toIso8601String() ?? '-';
     return '[File written]\n'
         'path: ${r.resolvedPath}\n'
         'bytes: ${r.bytesWritten}\n'
         'created: $created\n'
-        'mtime: $mtime';
+        'mtime: $mtime'
+        '${backupLine == null ? '' : '\n$backupLine'}';
   }
 
   /// Format a write proposal that the USER REJECTED via the chat-card

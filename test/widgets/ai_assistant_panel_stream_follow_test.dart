@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ssterm/services/file_backup_service.dart';
 import 'package:ssterm/io/output_pipe.dart';
 import 'package:ssterm/models/agent_config.dart';
 import 'package:ssterm/services/background_command_executor.dart';
@@ -24,6 +25,18 @@ import 'package:ssterm/widgets/ai_assistant_panel.dart';
 Finder _cardIcon(IconData icon, double size) => find.byWidgetPredicate(
   (widget) => widget is Icon && widget.icon == icon && widget.size == size,
 );
+
+/// Widget tests run on a fake clock where real file IO never completes, and
+/// must not write into the developer's real backup folder.
+class _NoBackup extends FileBackupService {
+  @override
+  Future<FileBackup> backup({
+    required String adapterLabel,
+    required String path,
+    required bool exists,
+    required Future<String> Function() readCurrent,
+  }) async => const FileBackup();
+}
 
 void main() {
   testWidgets('text tool fences and action markers never execute', (
@@ -52,6 +65,7 @@ should not be written
             initialPosition: AiPanelPosition.bottom,
             agentConfig: _fakeAgentConfig().copyWith(fileWriteEnabled: true),
             fileSystemAdapter: files,
+            fileBackupService: _NoBackup(),
             onExecuteAsync: (cmd, {isCancelled, onUpdate, onSilence}) async {
               executed.add(cmd);
               return CommandResult(output: '', exitCode: 0);
@@ -104,6 +118,7 @@ should not be written
             initialPosition: AiPanelPosition.bottom,
             agentConfig: _fakeAgentConfig().copyWith(fileWriteEnabled: true),
             fileSystemAdapter: files,
+            fileBackupService: _NoBackup(),
             child: const SizedBox.expand(),
           ),
         ),
@@ -764,6 +779,7 @@ Future<void> _mountAgent(
           initialSize: 540,
           agentConfig: _fakeAgentConfig().copyWith(fileWriteEnabled: true),
           fileSystemAdapter: files,
+          fileBackupService: _NoBackup(),
           onExecuteAsync: (cmd, {isCancelled, onUpdate, onSilence}) async {
             executed?.add(cmd);
             return CommandResult(output: '', exitCode: 0);
