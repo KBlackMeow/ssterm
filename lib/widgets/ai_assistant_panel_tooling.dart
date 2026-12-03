@@ -215,6 +215,14 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
       );
     }
 
+    String? previousContent;
+    if (preview.exists) {
+      try {
+        previousContent = await adapter.readContent(path);
+      } catch (_) {
+        previousContent = null; // too large / binary: fall back to no diff
+      }
+    }
     if (!mounted || gen != _generation) {
       return const AgentToolExecution.stopped();
     }
@@ -224,6 +232,7 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
       content: content,
       preview: preview,
       agentGeneration: gen,
+      previousContent: previousContent,
     );
     setState(() {
       _messages.add(_ChatMessage.writeProposal(proposal));

@@ -47,6 +47,9 @@ class _WriteProposalCardState extends State<_WriteProposalCard> {
     super.dispose();
   }
 
+  bool get _hasDiff =>
+      widget.proposal.preview.exists && widget.proposal.previousContent != null;
+
   @override
   Widget build(BuildContext context) {
     final p = widget.proposal;
@@ -148,7 +151,9 @@ class _WriteProposalCardState extends State<_WriteProposalCard> {
                   ),
                   const SizedBox(width: 4),
                   Text(
-                    _previewExpanded ? 'Hide content' : 'Show content',
+                    _previewExpanded
+                        ? (_hasDiff ? 'Hide diff' : 'Hide content')
+                        : (_hasDiff ? 'Show diff' : 'Show content'),
                     style: TextStyle(color: dim, fontSize: 12),
                   ),
                 ],
@@ -165,15 +170,46 @@ class _WriteProposalCardState extends State<_WriteProposalCard> {
               ),
               padding: const EdgeInsets.all(8),
               child: SingleChildScrollView(
-                child: Text(
-                  p.content,
-                  style: TextStyle(
-                    color: fg,
-                    fontSize: 12,
-                    fontFamily: 'JetBrainsMono',
-                    height: 1.4,
-                  ),
-                ),
+                child: _hasDiff
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (final item in _buildDiffDisplayItems(
+                            computeLineDiff(p.previousContent!, p.content),
+                          ))
+                            if (item is _DiffFoldItem)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 3,
+                                ),
+                                child: Text(
+                                  '⋯ ${item.hidden.length} unchanged line'
+                                  '${item.hidden.length == 1 ? '' : 's'} ⋯',
+                                  style: TextStyle(
+                                    color: dim,
+                                    fontSize: 11,
+                                    fontStyle: FontStyle.italic,
+                                  ),
+                                ),
+                              )
+                            else
+                              _diffLineRow(
+                                (item as _DiffLineItem).line,
+                                fg,
+                                dim,
+                              ),
+                        ],
+                      )
+                    : Text(
+                        p.content,
+                        style: TextStyle(
+                          color: fg,
+                          fontSize: 12,
+                          fontFamily: 'JetBrainsMono',
+                          height: 1.4,
+                        ),
+                      ),
               ),
             ),
           ],
