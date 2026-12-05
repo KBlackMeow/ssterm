@@ -236,6 +236,9 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
 
   /// The chat entry showing the model's current `update_plan` checklist.
   _ChatMessage? _planMessage;
+
+  /// The stop notice that currently offers a Continue button, if any.
+  _ChatMessage? _continuableNotice;
   int _generation = 0;
 
   /// The `_QuestionProposal` currently awaiting an answer (option tap OR
@@ -393,6 +396,7 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
     _sessionNeedsTitle = lease == null || lease.session.title == 'New session';
     setState(() {
       _messages.clear();
+      _continuableNotice = null;
       _textController.clear();
       _conversationHistory.clear();
       _lastAgentPromptTokenCount = null;
@@ -403,6 +407,7 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
   }
 
   void _cancelAgent() {
+    _continuableNotice = null;
     _generation++;
     _agentRunner?.cancel();
     _agentRunner = null;
@@ -717,6 +722,7 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
     }
     setState(() {
       _messages.clear();
+      _continuableNotice = null;
       _textController.clear();
       // Conversation history feeds the LLM context — wiping the visible
       // transcript without wiping this would leave the AI "remembering"
@@ -993,6 +999,8 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
       layoutRevision: _slashMenuLayoutRevision,
       queuedCount: _pendingUserInput.length,
       onAutoExecuteChanged: (v) => setState(() => _autoExecute = v),
+      continuableNotice: _agentEngaged ? null : _continuableNotice,
+      onContinue: _continueAgent,
       // Mirror `AgentConfig.markdownEnabled`'s true default so the
       // very first frame (before agentConfig has been wired in)
       // doesn't flash plain-text rendering and then "snap" to

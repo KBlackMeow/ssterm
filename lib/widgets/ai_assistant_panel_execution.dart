@@ -165,7 +165,9 @@ extension _AiAgentExecutionExt on _AiAssistantOverlayState {
         _agentLoopStatus = 'Awaiting answer: ${proposal.header}';
       });
       _scrollToBottom();
-      final answer = await proposal.decision.future;
+      final answer =
+          await (_agentRunner?.waitForUser(proposal.decision.future) ??
+              proposal.decision.future);
       if (!mounted || gen != _generation || answer == null) {
         return const AgentToolExecution.stopped();
       }
@@ -247,7 +249,9 @@ extension _AiAgentExecutionExt on _AiAssistantOverlayState {
           'source=${assessment.hostRuleSource?.name ?? assessment.source.name}',
         );
       }
-      final approved = await proposal.decision.future;
+      final approved =
+          await (_agentRunner?.waitForUser(proposal.decision.future) ??
+              proposal.decision.future);
       if (identical(_pendingDangerProposal, proposal)) {
         _pendingDangerProposal = null;
       }

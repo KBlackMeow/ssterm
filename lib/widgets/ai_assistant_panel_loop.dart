@@ -10,6 +10,7 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
     List<AgentImageAttachment> images = const [],
   }) async {
     final gen = ++_generation;
+    _continuableNotice = null;
     final config = widget.agentConfig;
     if (config == null) {
       setState(
@@ -126,6 +127,18 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
     return '**Plan**\n\n${lines.join('\n')}';
   }
 
+  /// Picks a stopped task back up in a new run, which has a fresh budget.
+  void _continueAgent() {
+    if (_agentEngaged || _continuableNotice == null) return;
+    const text = 'continue';
+    setState(() {
+      _continuableNotice = null;
+      _messages.add(_ChatMessage.user(text));
+    });
+    _agentRespond(text);
+    _scrollToBottom();
+  }
+
   void _markAgentBusy() => setState(() => _agentBusy = true);
 
   Future<void> _driveAgentRunner(
@@ -238,8 +251,12 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
           response = null;
         case AgentStatusChanged(:final text):
           setState(() => _agentLoopStatus = text);
-        case AgentNotice(:final text):
-          setState(() => _messages.add(_ChatMessage.notice(text)));
+        case AgentNotice(:final text, :final canContinue):
+          final notice = _ChatMessage.notice(text);
+          setState(() {
+            _messages.add(notice);
+            if (canContinue) _continuableNotice = notice;
+          });
         case AgentPlanUpdated(:final steps):
           final text = _planMarkdown(steps);
           setState(() {

@@ -551,6 +551,48 @@ void main() {
     },
   );
 
+  test('stops a run that keeps getting the same result', () async {
+    final model = _script([
+      for (var i = 0; i < 5; i++) _tools([_shell('s$i')]),
+    ]);
+    final runner = _runner(
+      model,
+      execute: (call, _) async => AgentToolExecution.completed(
+        AgentToolResult(
+          toolCallId: call.id,
+          content: '[tool_call_id=${call.id}]\n/workspace',
+        ),
+      ),
+    );
+    final events = <AgentRunnerEvent>[];
+    runner.subscribe(events.add);
+    await runner.run();
+
+    final results = events.whereType<AgentToolCompleted>().toList();
+    expect(results[1].result.content, isNot(contains('[ssterm notice]')));
+    expect(results[2].result.content, contains('[ssterm notice]'));
+    expect(model.requests, hasLength(5));
+    expect(runner.state, AgentRunState.stopped);
+    expect(events.whereType<AgentNotice>().single.canContinue, isTrue);
+    expect(runner.history.last.content, contains('5 times in a row'));
+  });
+
+  test('changing output does not count as repetition', () async {
+    final model = _script([
+      for (var i = 0; i < 6; i++) _tools([_shell('s$i')]),
+      _done(),
+    ]);
+    var progress = 0;
+    final runner = _runner(
+      model,
+      execute: (call, _) async => AgentToolExecution.completed(
+        AgentToolResult(toolCallId: call.id, content: '${progress++}%'),
+      ),
+    );
+    await runner.run();
+    expect(runner.state, AgentRunState.completed);
+  });
+
   test('approval resumes with the same execution budget', () async {
     final model = _script([
       _tools([
