@@ -30,6 +30,8 @@ class _AiPanelContent extends StatelessWidget {
     required this.layoutRevision,
     this.queuedCount = 0,
     this.onAutoExecuteChanged,
+    this.continuableNotice,
+    this.onContinue,
     required this.markdownEnabled,
     this.terminalBackground,
     this.terminalLineHeight,
@@ -76,6 +78,10 @@ class _AiPanelContent extends StatelessWidget {
   /// hasn't been dropped while the agent is busy.
   final int queuedCount;
   final ValueChanged<bool>? onAutoExecuteChanged;
+
+  /// The stop notice that offers a Continue button, if one currently does.
+  final _ChatMessage? continuableNotice;
+  final VoidCallback? onContinue;
 
   /// When `true`, AI replies are rendered with `gpt_markdown` (bold, lists,
   /// code blocks, …).  When `false`, they fall back to a plain `Text` —
@@ -804,7 +810,19 @@ class _AiPanelContent extends StatelessWidget {
             children: [
               Icon(Icons.info_outline, size: 14, color: noticeFg),
               const SizedBox(width: 8),
-              Expanded(child: _buildMarkdown(context, msg.text, noticeFg)),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildMarkdown(context, msg.text, noticeFg),
+                    if (identical(msg, continuableNotice))
+                      TextButton(
+                        onPressed: onContinue,
+                        child: const Text('Continue'),
+                      ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),

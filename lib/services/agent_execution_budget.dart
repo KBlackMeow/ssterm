@@ -14,11 +14,11 @@ class AgentExecutionBudget {
        assert(maxElapsed == null || !maxElapsed.isNegative),
        _startedAt = startedAt ?? DateTime.now();
 
-  /// Conservative per-run limits for interactive use. Reaching one stops the
-  /// run; the user's next message starts a new run with a fresh budget.
-  static const defaultMaxModelRequests = 50;
-  static const defaultMaxShellCalls = 30;
-  static const defaultMaxElapsed = Duration(minutes: 15);
+  /// Per-run checkpoints against a runaway task. Reaching one stops the run;
+  /// continuing starts a new run with a fresh budget.
+  static const defaultMaxModelRequests = 200;
+  static const defaultMaxShellCalls = 150;
+  static const defaultMaxElapsed = Duration(minutes: 60);
 
   factory AgentExecutionBudget.standard({DateTime? startedAt}) =>
       AgentExecutionBudget(
@@ -36,6 +36,8 @@ class AgentExecutionBudget {
 
   int _modelRequests = 0;
   int _shellCalls = 0;
+  Duration _excluded = Duration.zero;
+  DateTime? _pausedAt;
 
   int get modelRequests => _modelRequests;
   int get shellCalls => _shellCalls;
@@ -60,8 +62,18 @@ class AgentExecutionBudget {
     return null;
   }
 
+  /// Stops the elapsed clock while the run waits for the user.
+  void pauseClock(DateTime now) => _pausedAt ??= now;
+
+  void resumeClock(DateTime now) {
+    final pausedAt = _pausedAt;
+    if (pausedAt == null) return;
+    _excluded += now.difference(pausedAt);
+    _pausedAt = null;
+  }
+
   AgentBudgetStop? _elapsedStop(DateTime now) =>
-      maxElapsed != null && now.isAfter(_startedAt.add(maxElapsed!))
+      maxElapsed != null && now.isAfter(_startedAt.add(maxElapsed! + _excluded))
       ? const AgentBudgetStop(AgentBudgetLimit.elapsed)
       : null;
 }

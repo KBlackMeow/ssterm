@@ -3,17 +3,17 @@ import 'package:ssterm/services/agent_execution_budget.dart';
 
 void main() {
   group('AgentExecutionBudget', () {
-    test('standard budget stops at 50 requests, 30 shells, 15 minutes', () {
+    test('standard budget stops at 200 requests, 150 shells, 60 minutes', () {
       final start = DateTime(2026);
       final budget = AgentExecutionBudget.standard(startedAt: start);
-      for (var i = 0; i < 50; i++) {
+      for (var i = 0; i < 200; i++) {
         expect(budget.consumeModelRequest(start), isNull);
       }
       expect(
         budget.consumeModelRequest(start)?.limit,
         AgentBudgetLimit.modelRequests,
       );
-      for (var i = 0; i < 30; i++) {
+      for (var i = 0; i < 150; i++) {
         expect(budget.consumeShellCall(start), isNull);
       }
       expect(
@@ -22,7 +22,24 @@ void main() {
       );
       final late = AgentExecutionBudget.standard(startedAt: start);
       expect(
-        late.consumeModelRequest(start.add(const Duration(minutes: 16)))?.limit,
+        late.consumeModelRequest(start.add(const Duration(minutes: 61)))?.limit,
+        AgentBudgetLimit.elapsed,
+      );
+    });
+
+    test('does not charge paused time to the elapsed limit', () {
+      final start = DateTime(2026);
+      DateTime at(int minutes) => start.add(Duration(minutes: minutes));
+      final budget = AgentExecutionBudget(
+        startedAt: start,
+        maxElapsed: const Duration(minutes: 10),
+      );
+      budget.pauseClock(at(5));
+      budget.resumeClock(at(65));
+
+      expect(budget.consumeModelRequest(at(70)), isNull);
+      expect(
+        budget.consumeModelRequest(at(71))?.limit,
         AgentBudgetLimit.elapsed,
       );
     });

@@ -92,8 +92,11 @@ final class AgentStatusChanged extends AgentRunnerEvent {
 }
 
 final class AgentNotice extends AgentRunnerEvent {
-  const AgentNotice(this.text);
+  const AgentNotice(this.text, {this.canContinue = false});
   final String text;
+
+  /// The run stopped at a checkpoint that a fresh run can pick up from.
+  final bool canContinue;
 }
 
 final class AgentRunFailed extends AgentRunnerEvent {

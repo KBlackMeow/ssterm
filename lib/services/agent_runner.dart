@@ -5,6 +5,7 @@ import 'agent_context_budget.dart';
 import 'agent_conversation_manager.dart';
 import 'agent_execution_budget.dart';
 import 'agent_model.dart';
+import 'agent_repeat_guard.dart';
 import 'agent_stream_client_session.dart';
 import 'agent_tool_batch.dart';
 import 'agent_tool_contract.dart';
@@ -58,8 +59,10 @@ class AgentRunner {
     AgentExecutionBudget? budget,
     this.lastPromptTokenCount,
     Future<void> Function(Duration)? delay,
+    DateTime Function()? clock,
     this.log,
   }) : budget = budget ?? AgentExecutionBudget(),
+       _clock = clock ?? DateTime.now,
        _delay = delay ?? Future<void>.delayed;
 
   final AgentConversationHistory history;
@@ -71,6 +74,9 @@ class AgentRunner {
   final Future<String?> Function(String id)? loadSkill;
   final AgentExecutionBudget budget;
   final Future<void> Function(Duration) _delay;
+  final DateTime Function() _clock;
+  final _repeats = AgentRepeatGuard();
+  bool _repeatLimitReached = false;
   final void Function(String message)? log;
   final _listeners = <void Function(AgentRunnerEvent)>{};
   final _cancelled = Completer<void>();
@@ -109,7 +115,8 @@ class AgentRunner {
     if (_state != AgentRunState.paused || result.toolCallId != _pending?.id) {
       throw StateError('Result must answer the paused tool call.');
     }
-    _results.add(result);
+    budget.resumeClock(_clock());
+    _results.add(_guardRepeat(_pending!, result));
     _pending = null;
     return _drive(resumed: result, stopAfterResume: stop);
   }
@@ -131,6 +138,17 @@ class AgentRunner {
     if (wasPaused) _emit(AgentRunEnded(_state));
   }
 
+  /// Awaits a decision a tool is blocked on without charging the wait to the
+  /// elapsed budget. Paused tool calls are excluded automatically.
+  Future<T> waitForUser<T>(Future<T> decision) async {
+    budget.pauseClock(_clock());
+    try {
+      return await decision;
+    } finally {
+      budget.resumeClock(_clock());
+    }
+  }
+
   Future<T> _active<T>(Future<T> operation) => Future.any([
     operation,
     _cancelled.future.then<T>((_) => throw const _RunCancelled()),
@@ -148,6 +166,8 @@ class AgentRunner {
         if (!isCancelled && stopAfterResume) {
           _state = AgentRunState.stopped;
           _flushResults(missingReason: 'user rejected the pending operation');
+        } else if (!isCancelled && _repeatLimitReached) {
+          _stopForRepeat();
         } else if (!isCancelled) {
           await _executeBatch();
         }
@@ -165,7 +185,7 @@ class AgentRunner {
           );
           break;
         }
-        final stop = budget.consumeModelRequest(DateTime.now());
+        final stop = budget.consumeModelRequest(_clock());
         if (stop != null) {
           _stopForBudget(stop);
           break;
@@ -245,15 +265,22 @@ class AgentRunner {
         if (rejection != null) {
           _results.addAll(
             _calls.map(
-              (call) => AgentToolResult(
-                toolCallId: call.id,
-                content: '[Tool call was not executed] $rejection',
-                isError: true,
+              (call) => _guardRepeat(
+                call,
+                AgentToolResult(
+                  toolCallId: call.id,
+                  content: '[Tool call was not executed] $rejection',
+                  isError: true,
+                ),
               ),
             ),
           );
-          _flushResults();
           _emit(AgentNotice(rejection));
+          if (_repeatLimitReached) {
+            _stopForRepeat();
+          } else {
+            _flushResults();
+          }
           continue;
         }
         await _executeBatch();
@@ -279,7 +306,7 @@ class AgentRunner {
     while (_state == AgentRunState.running && _nextCallIndex < _calls.length) {
       final call = _calls[_nextCallIndex++];
       if (call.name == 'bash') {
-        final stop = budget.consumeShellCall(DateTime.now());
+        final stop = budget.consumeShellCall(_clock());
         if (stop != null) {
           _flushResults(missingReason: 'execution budget reached');
           _stopForBudget(stop);
@@ -311,6 +338,7 @@ class AgentRunner {
       if (execution.paused) {
         _pending = call;
         _state = AgentRunState.paused;
+        budget.pauseClock(_clock());
         break;
       }
       final result = execution.result;
@@ -318,12 +346,20 @@ class AgentRunner {
         if (result.toolCallId != call.id) {
           throw StateError('Mismatched tool result id.');
         }
-        _results.add(result);
-        _emit(AgentToolCompleted(result));
+        // The plan tool neither counts toward nor breaks a repeat streak.
+        final guarded = call.name == 'update_plan'
+            ? result
+            : _guardRepeat(call, result);
+        _results.add(guarded);
+        _emit(AgentToolCompleted(guarded));
       }
       if (isCancelled) break;
       if (execution.stop) {
         _state = AgentRunState.stopped;
+        break;
+      }
+      if (_repeatLimitReached) {
+        _stopForRepeat();
         break;
       }
     }
@@ -418,16 +454,43 @@ class AgentRunner {
       AgentBudgetLimit.shellCalls => 'shell command limit reached',
       AgentBudgetLimit.elapsed => 'time limit reached',
     };
-    _stop(
-      '[Agent run stopped] $reason. '
-      'Send a follow-up message such as "continue" to resume with a fresh budget.',
+    _stopResumable(reason);
+  }
+
+  AgentToolResult _guardRepeat(AgentToolCall call, AgentToolResult result) {
+    final verdict = _repeats.record(call, result);
+    if (verdict == AgentRepeatVerdict.stop) _repeatLimitReached = true;
+    if (verdict != AgentRepeatVerdict.warn) return result;
+    return AgentToolResult(
+      toolCallId: result.toolCallId,
+      content:
+          '${result.content}\n\n[ssterm notice] This identical call has returned '
+          'the identical result several times in a row. Try a different '
+          'approach, or explain what is blocking you.',
+      isError: result.isError,
+      images: result.images,
     );
   }
 
-  void _stop(String text) {
+  void _stopForRepeat() {
+    _flushResults(missingReason: 'repeated identical tool calls');
+    _stopResumable(
+      'the same tool call returned the same result '
+      '${AgentRepeatGuard.stopAt} times in a row',
+    );
+  }
+
+  void _stopResumable(String reason) => _stop(
+    '[Agent run stopped] $reason. '
+    'Click Continue or send a follow-up message such as "continue" to resume '
+    'with a fresh budget.',
+    canContinue: true,
+  );
+
+  void _stop(String text, {bool canContinue = false}) {
     _state = AgentRunState.stopped;
     history.add(AgentConversationItem.text(role: 'assistant', content: text));
-    _emit(AgentNotice(text));
+    _emit(AgentNotice(text, canContinue: canContinue));
   }
 
   Future<void> _compact({bool force = false}) async {
