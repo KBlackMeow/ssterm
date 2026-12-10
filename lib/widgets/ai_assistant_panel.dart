@@ -26,8 +26,11 @@ import '../services/agent_session_store.dart';
 import '../services/agent_session_registry.dart';
 import '../services/agent_output_store.dart';
 import '../services/agent_stream_client_session.dart';
+import '../services/command_readonly.dart';
 import '../services/command_safety.dart';
 import '../services/command_risk.dart';
+import '../services/secret_redactor.dart';
+import '../services/sensitive_path_policy.dart';
 import '../services/llm_service.dart';
 import '../services/agent_tool_contract.dart';
 import '../services/agent_tool_registry.dart';
@@ -236,6 +239,7 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
 
   /// The chat entry showing the model's current `update_plan` checklist.
   _ChatMessage? _planMessage;
+  List<AgentPlanStep> _latestPlanSteps = const [];
 
   /// The stop notice that currently offers a Continue button, if any.
   _ChatMessage? _continuableNotice;
@@ -399,6 +403,7 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
       _continuableNotice = null;
       _textController.clear();
       _conversationHistory.clear();
+      _latestPlanSteps = const [];
       _lastAgentPromptTokenCount = null;
       _agentLoopStatus = null;
     });
@@ -468,7 +473,7 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
     final pendingDanger = _pendingDangerProposal;
     if (pendingDanger != null && !pendingDanger.decision.isCompleted) {
       pendingDanger.state = _DangerProposalState.rejected;
-      pendingDanger.decision.complete(false);
+      pendingDanger.decision.complete((approved: false, reason: null));
     }
     _pendingDangerProposal = null;
   }
@@ -728,6 +733,7 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
       // transcript without wiping this would leave the AI "remembering"
       // the previous task on the next prompt, which is surprising.
       _conversationHistory.clear();
+      _latestPlanSteps = const [];
       _lastAgentPromptTokenCount = null;
       _agentLoopStatus = null;
       // No per-conversation skill bookkeeping to reset anymore — the
@@ -750,16 +756,34 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
     if (!mounted || _conversationHistory.isNotEmpty) return;
     final snapshot = result.snapshot;
     if (snapshot == null || snapshot.items.isEmpty) return;
+    final stateBlock = snapshot.restoredStateBlock();
+    final restoredPlan = [
+      for (final step in snapshot.plan)
+        AgentPlanStep(step['step'] ?? '', step['status'] ?? 'pending'),
+    ];
     setState(() {
       _conversationHistory.addAll(
         snapshot.items.map((item) => item.toConversationItem()),
       );
+      if (stateBlock != null) {
+        _conversationHistory.add(
+          AgentConversationItem.text(role: 'user', content: stateBlock),
+        );
+      }
       for (final item in snapshot.items) {
         _messages.add(
           item.role == 'user'
               ? _ChatMessage.user(item.content)
               : _ChatMessage.ai(text: item.content),
         );
+      }
+      if (restoredPlan.isNotEmpty) {
+        _latestPlanSteps = restoredPlan;
+        final planCard = _ChatMessage.notice(
+          _AiAgentLoopExt._planMarkdown(restoredPlan),
+        );
+        _messages.add(planCard);
+        _planMessage = planCard;
       }
       _messages.add(
         _ChatMessage.notice(
@@ -771,9 +795,16 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
 
   void _queueSessionSave() {
     final sessionStore = _sessionStore;
+    final planSteps = _agentRunner?.plan.isNotEmpty == true
+        ? _agentRunner!.plan
+        : _latestPlanSteps;
     final snapshot = AgentSessionSnapshot.fromHistory(
       sessionId: sessionStore.sessionId,
       history: _conversationHistory,
+      plan: [
+        for (final step in planSteps)
+          {'step': step.step, 'status': step.status},
+      ],
     );
     _pendingSessionWrite = _pendingSessionWrite
         .then((_) => sessionStore.save(snapshot))

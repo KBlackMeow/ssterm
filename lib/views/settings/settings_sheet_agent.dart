@@ -1362,6 +1362,7 @@ extension _AgentSettingsExt on _SettingsPageState {
                     icon: const Icon(Icons.delete_outline, size: 18),
                     onPressed: () {
                       unawaited(McpService.disconnect(server.id));
+                      unawaited(McpSecretStorage.deleteSecretsFor(server));
                       final servers = List<McpServerConfig>.of(
                         _agentConfig.mcpServers,
                       );
@@ -1396,14 +1397,19 @@ extension _AgentSettingsExt on _SettingsPageState {
       context: context,
       builder: (ctx) => _McpServerDialog(
         onSave: (config) {
-          final servers = List<McpServerConfig>.of(_agentConfig.mcpServers);
-          servers.add(config);
-          _agentApply(_agentConfig.copyWith(mcpServers: servers));
-          // Connect in the background — setState after completion so
-          // the card refreshes to show connection status + tool count.
           unawaited(
-            McpService.connect(config).then((_) {
-              if (mounted) setState(() {});
+            McpSecretStorage.storeSecretsFor(config).then((_) {
+              if (!mounted) return;
+              final servers = List<McpServerConfig>.of(_agentConfig.mcpServers);
+              servers.add(config);
+              _agentApply(_agentConfig.copyWith(mcpServers: servers));
+              // Connect in the background — setState after completion so
+              // the card refreshes to show connection status + tool count.
+              unawaited(
+                McpService.connect(config).then((_) {
+                  if (mounted) setState(() {});
+                }),
+              );
             }),
           );
         },

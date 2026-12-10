@@ -78,7 +78,7 @@ void main() {
   });
 
   group('AgentStreamRetryPolicy', () {
-    test('allows only two empty transient retries with exact delays', () {
+    test('allows three empty transient retries with escalating delays', () {
       expect(
         AgentStreamRetryPolicy.delayAfterAttempt(1),
         const Duration(milliseconds: 500),
@@ -87,7 +87,11 @@ void main() {
         AgentStreamRetryPolicy.delayAfterAttempt(2),
         const Duration(milliseconds: 1500),
       );
-      expect(AgentStreamRetryPolicy.delayAfterAttempt(3), isNull);
+      expect(
+        AgentStreamRetryPolicy.delayAfterAttempt(3),
+        const Duration(milliseconds: 3500),
+      );
+      expect(AgentStreamRetryPolicy.delayAfterAttempt(4), isNull);
       expect(
         AgentStreamRetryPolicy.canRetry(
           attempt: 1,
@@ -101,22 +105,38 @@ void main() {
       );
     });
 
-    test('rate limits retry five times after exactly three seconds', () {
+    test('rate limits use exponential backoff and respect Retry-After', () {
       expect(
         AgentStreamRetryPolicy.delayAfterAttempt(1, isRateLimited: true),
-        const Duration(seconds: 3),
+        const Duration(seconds: 2),
       );
       expect(
         AgentStreamRetryPolicy.delayAfterAttempt(2, isRateLimited: true),
-        const Duration(seconds: 3),
+        const Duration(seconds: 4),
       );
       expect(
         AgentStreamRetryPolicy.delayAfterAttempt(5, isRateLimited: true),
-        const Duration(seconds: 3),
+        const Duration(seconds: 30),
       );
       expect(
         AgentStreamRetryPolicy.delayAfterAttempt(6, isRateLimited: true),
         isNull,
+      );
+      expect(
+        AgentStreamRetryPolicy.delayAfterAttempt(
+          1,
+          isRateLimited: true,
+          retryAfter: const Duration(seconds: 7),
+        ),
+        const Duration(seconds: 7),
+      );
+      expect(
+        AgentStreamRetryPolicy.delayAfterAttempt(
+          1,
+          isRateLimited: true,
+          retryAfter: const Duration(seconds: 120),
+        ),
+        const Duration(seconds: 30),
       );
       expect(
         AgentStreamRetryPolicy.canRetry(
@@ -127,6 +147,37 @@ void main() {
           isActive: true,
           isTransient: false,
           isRateLimited: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('5xx server errors retry with exponential backoff', () {
+      expect(
+        AgentStreamRetryPolicy.delayAfterAttempt(1, isServerError: true),
+        const Duration(seconds: 1),
+      );
+      expect(
+        AgentStreamRetryPolicy.delayAfterAttempt(2, isServerError: true),
+        const Duration(seconds: 2),
+      );
+      expect(
+        AgentStreamRetryPolicy.delayAfterAttempt(3, isServerError: true),
+        const Duration(seconds: 4),
+      );
+      expect(
+        AgentStreamRetryPolicy.delayAfterAttempt(4, isServerError: true),
+        isNull,
+      );
+      expect(
+        AgentStreamRetryPolicy.canRetry(
+          attempt: 1,
+          hasText: false,
+          hasReasoning: false,
+          hasToolCalls: false,
+          isActive: true,
+          isTransient: false,
+          isServerError: true,
         ),
         isTrue,
       );

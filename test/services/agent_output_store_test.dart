@@ -65,16 +65,21 @@ void main() {
       expect(reference.truncated, isTrue);
     });
 
-    test('enforces the per-session storage limit', () async {
+    test('evicts oldest artifacts when per-session storage limit is reached', () async {
       final limited = AgentOutputStore(
         directory: directory,
         sessionId: 'limit',
         maxArtifactBytes: 8,
         maxSessionBytes: 10,
       );
-      await limited.save('12345678');
+      final first = await limited.save('12345678');
+      final second = await limited.save('abcdefgh');
 
-      await expectLater(limited.save('abcdefgh'), throwsA(isA<StateError>()));
+      expect(
+        await File('${directory.path}/${first.id}.bin').exists(),
+        isFalse,
+      );
+      expect(await limited.read(second.id, offset: 0, maxBytes: 8), 'abcdefgh');
     });
 
     test('uses owner-only permissions on POSIX artifact files', () async {

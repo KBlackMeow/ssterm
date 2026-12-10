@@ -5,6 +5,7 @@ library;
 import '../models/agent_config.dart';
 import 'command_readonly.dart';
 import 'command_safety.dart';
+import 'sensitive_path_policy.dart';
 
 /// 命令执行策略使用的严重级别：普通命令可按模式自动运行，
 /// 警告和危险等级可能要求用户确认。
@@ -52,10 +53,24 @@ class CommandRisk {
     'dd-block-device',
     'mkfs',
     'fork-bomb',
+    'chmod-permissive-root',
+    'chown-recursive-root',
     'redirect-to-block-device',
+    'curl-pipe-shell',
+    'encoded-pipe-shell',
+    'shell-eval',
+    'sensitive-exfil',
     'shutdown-or-reboot',
     'git-reset-hard',
     'git-clean-force',
+    'git-history-rewrite',
+    'iac-destroy',
+    'aws-s3-recursive-delete',
+    'kubectl-delete-all',
+    'redis-flush',
+    'destructive-sql',
+    'kill-init-or-all',
+    'firewall-or-cron-wipe',
   };
 
   static bool isMandatoryDangerRule(String id) =>
@@ -116,6 +131,14 @@ class CommandRisk {
       hostLevel = CommandRiskLevel.dangerous;
       hostReason = danger.label;
     } else {
+      final sensitive = SensitivePathPolicy.assessCommand(command);
+      if (!sensitive.isAllowed) {
+        hostLevel = CommandRiskLevel.dangerous;
+        hostReason =
+            sensitive.reason ?? 'Accesses sensitive credential or system path';
+      }
+    }
+    if (hostLevel == CommandRiskLevel.normal) {
       for (final raw in command.split('\n')) {
         for (final rule in _warningRules) {
           if (rule.pattern.hasMatch(raw)) {
@@ -195,6 +218,12 @@ class CommandRisk {
 
   static String _canonicalizeMandatorySyntax(String command) => command
       .replaceAll(RegExp(r'\\\r?\n'), ' ')
+      // Normalize single-character backslash obfuscation inside command words
+      // (e.g. `r\m -rf /`, `e\val "..."`).
+      .replaceAllMapped(
+        RegExp(r'(?<=[A-Za-z])\\(?=[A-Za-z])'),
+        (_) => '',
+      )
       .replaceAll('"/"', '/')
       .replaceAll("'/'", '/')
       .replaceAll(r'"$HOME"', r'$HOME')

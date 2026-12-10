@@ -406,6 +406,7 @@ class BackgroundCommandExecutor {
     SSHClient client,
     String cwd,
     String command, {
+    SftpClient? sftp,
     bool Function()? isCancelled,
     CommandExecutionUpdateListener? onUpdate,
     CommandSilenceDecider? onSilence,
@@ -498,7 +499,16 @@ class BackgroundCommandExecutor {
       session.kill(SSHSignal.TERM);
       session.close();
     }
-    await completed;
+    if (timedOut || cancelled) {
+      // Bound teardown wait so a half-open / dead SSH transport cannot hang
+      // the Agent loop indefinitely after kill + close.
+      await Future.any<void>([
+        completed,
+        Future<void>.delayed(const Duration(seconds: 2)),
+      ]);
+    } else {
+      await completed;
+    }
     poll.cancel();
     silencePoll.cancel();
     final status = stalled
@@ -511,10 +521,14 @@ class BackgroundCommandExecutor {
     final exitCode = status == null ? session.exitCode : null;
     List<int>? cwdBytes;
     try {
-      cwdBytes = await (sshCwdResultReader ?? _readAndRemoveSshCwdResult)(
-        client,
-        cwdResultPath,
-      );
+      if (sshCwdResultReader != null) {
+        cwdBytes = await sshCwdResultReader!(client, cwdResultPath);
+      } else if (sftp != null) {
+        cwdBytes = await _readAndRemoveSshCwdViaSftp(sftp, cwdResultPath)
+            .catchError((_) => _readAndRemoveSshCwdResult(client, cwdResultPath));
+      } else {
+        cwdBytes = await _readAndRemoveSshCwdResult(client, cwdResultPath);
+      }
     } catch (_) {
       cwdBytes = null;
     }
@@ -636,6 +650,29 @@ class BackgroundCommandExecutor {
       return windowsAbsolute ? cwd : null;
     } on FormatException {
       return null;
+    }
+  }
+
+  Future<List<int>?> _readAndRemoveSshCwdViaSftp(
+    SftpClient sftp,
+    String resultPath,
+  ) async {
+    const sftpTimeout = Duration(seconds: 5);
+    SftpFile? file;
+    try {
+      file = await sftp.open(resultPath).timeout(sftpTimeout);
+      final bytes = await file
+          .readBytes(length: _maxCwdResultBytes + 1, offset: 0)
+          .timeout(sftpTimeout);
+      if (bytes.length > _maxCwdResultBytes) return null;
+      return bytes;
+    } finally {
+      try {
+        await file?.close();
+      } catch (_) {}
+      try {
+        await sftp.remove(resultPath).timeout(sftpTimeout);
+      } catch (_) {}
     }
   }
 

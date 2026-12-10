@@ -253,9 +253,14 @@ class AgentConversationItem {
   AgentConversationItem.toolResults(Iterable<AgentToolResult> results)
     : this._(toolResults: List.unmodifiable(results));
 
+  /// Conservative per-image token allowance so multimodal sessions trigger
+  /// compaction before hitting provider context limits.
+  static const int estimatedTokensPerImage = 1024;
+
   int estimatedTokens() {
     var bytes =
         utf8.encode(role ?? '').length + utf8.encode(content ?? '').length;
+    var imageCount = images.length;
     for (final call in toolCalls) {
       bytes += utf8.encode(call.id).length;
       bytes += utf8.encode(call.name).length;
@@ -264,8 +269,9 @@ class AgentConversationItem {
     for (final result in toolResults) {
       bytes += utf8.encode(result.toolCallId).length;
       bytes += utf8.encode(result.content).length;
+      imageCount += result.images.length;
     }
-    return (bytes / 3).ceil();
+    return (bytes / 3).ceil() + imageCount * estimatedTokensPerImage;
   }
 }
 
@@ -361,9 +367,60 @@ class AgentConversationHistory extends ListBase<AgentConversationItem> {
     if (start > pinned) _items.removeRange(pinned, start);
   }
 
+  /// Drops oldest non-pinned transcript groups until total estimated tokens fit
+  /// within [maxTokens], never splitting a tool_calls/tool_results pair and
+  /// always retaining at least the newest group.
+  void trimToTokenBudget({required int maxTokens, int pinnedItemCount = 0}) {
+    if (maxTokens < 0 || pinnedItemCount < 0) {
+      throw ArgumentError('maxTokens and pinnedItemCount must be non-negative');
+    }
+    var totalTokens = _items.fold<int>(
+      0,
+      (sum, item) => sum + item.estimatedTokens(),
+    );
+    if (totalTokens <= maxTokens) return;
+
+    var pinned = pinnedItemCount.clamp(0, _items.length);
+    if (pinned > 0 &&
+        pinned < _items.length &&
+        _items[pinned - 1].toolCalls.isNotEmpty &&
+        _items[pinned].toolResults.isNotEmpty) {
+      pinned++;
+    }
+
+    var pinnedTokens = 0;
+    for (var i = 0; i < pinned; i++) {
+      pinnedTokens += _items[i].estimatedTokens();
+    }
+    final budgetForTail = maxTokens - pinnedTokens;
+
+    var start = _items.length;
+    var keptTokens = 0;
+    var keptGroups = 0;
+    while (start > pinned) {
+      var groupStart = start - 1;
+      if (_items[groupStart].toolResults.isNotEmpty &&
+          groupStart > pinned &&
+          _items[groupStart - 1].toolCalls.isNotEmpty) {
+        groupStart--;
+      }
+      var groupTokens = 0;
+      for (var i = groupStart; i < start; i++) {
+        groupTokens += _items[i].estimatedTokens();
+      }
+      if (keptGroups > 0 && keptTokens + groupTokens > budgetForTail) {
+        break;
+      }
+      keptTokens += groupTokens;
+      keptGroups++;
+      start = groupStart;
+    }
+    if (start > pinned) _items.removeRange(pinned, start);
+  }
+
   String? get summaryContent {
-    for (final item in _items) {
-      final summary = ConversationCompactor.unwrap(item.content);
+    for (var i = _items.length - 1; i >= 0; i--) {
+      final summary = ConversationCompactor.unwrap(_items[i].content);
       if (summary != null) return summary;
     }
     return null;
@@ -424,7 +481,15 @@ class AgentConversationHistory extends ListBase<AgentConversationItem> {
     if (candidate.isEmpty) return false;
     final start = _safeCompactionStart(pinnedItemCount);
     final end = start + candidate.length;
-    _items.replaceRange(start, end, [
+    // Replace any existing summary directly preceding the candidate range so
+    // repeated compactions never accumulate stale or duplicate summaries.
+    var replaceStart = start;
+    while (replaceStart > 0 &&
+        ConversationCompactor.unwrap(_items[replaceStart - 1].content) !=
+            null) {
+      replaceStart--;
+    }
+    _items.replaceRange(replaceStart, end, [
       AgentConversationItem.text(
         role: 'user',
         content: ConversationCompactor.wrap(summary),
@@ -441,9 +506,9 @@ class AgentConversationHistory extends ListBase<AgentConversationItem> {
   int _safeCompactionStart(int pinnedItemCount) {
     final pinned = pinnedItemCount.clamp(0, _items.length);
     var start = pinned;
-    if (start < _items.length &&
+    while (start < _items.length &&
         ConversationCompactor.unwrap(_items[start].content) != null) {
-      start++; // skip past a summary that sits right at the boundary
+      start++; // skip past any existing summary at the boundary
     }
     // Don't let the start boundary split a tool_calls/tool_results pair.
     if (start < _items.length &&

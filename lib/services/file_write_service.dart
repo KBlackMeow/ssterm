@@ -147,6 +147,19 @@ class AgentFileChunk {
   bool get hasMore => nextOffset < totalBytes;
 }
 
+/// One directory entry returned by [FileSystemAdapter.listDirectory].
+class AgentDirEntry {
+  const AgentDirEntry({
+    required this.name,
+    required this.isDirectory,
+    this.size,
+  });
+
+  final String name;
+  final bool isDirectory;
+  final int? size;
+}
+
 /// Pluggable backend behind [FileWriteService].  Two implementations
 /// today: [LocalFileSystemAdapter] (dart:io on the host running
 /// ssterm) and [SftpFileSystemAdapter] (a `dartssh2`-backed SFTP
@@ -247,6 +260,26 @@ abstract class FileSystemAdapter {
       offset: start,
     );
   }
+
+  /// Opens a single sequential reader for [path] so multi-chunk scans (such as
+  /// `grep_file`) reuse one file handle instead of re-opening on every chunk.
+  Future<T> withSequentialReader<T>(
+    String path,
+    Future<T> Function(
+      Future<AgentFileChunk> Function(int offset, int maxBytes) read,
+    )
+    action,
+  ) => action(
+    (offset, maxBytes) => readRange(path, offset: offset, maxBytes: maxBytes),
+  );
+
+  /// Lists immediate entries of directory [path].
+  Future<List<AgentDirEntry>> listDirectory(String path) => Future.error(
+    const FileWriteException(
+      FileWriteErrorKind.notSupported,
+      'Directory listing is not supported by this filesystem adapter.',
+    ),
+  );
 }
 
 /// dart:io-backed adapter.  Used for LOCAL terminal tabs.  Atomic
@@ -387,6 +420,65 @@ class LocalFileSystemAdapter implements FileSystemAdapter {
     } finally {
       await handle.close();
     }
+  }
+
+  @override
+  Future<T> withSequentialReader<T>(
+    String path,
+    Future<T> Function(
+      Future<AgentFileChunk> Function(int offset, int maxBytes) read,
+    )
+    action,
+  ) async {
+    final file = File(_resolvePath(path));
+    final totalBytes = await file.length();
+    final handle = await file.open();
+    try {
+      return await action((offset, maxBytes) async {
+        if (offset < 0 || maxBytes <= 0 || maxBytes > 32768) {
+          throw ArgumentError('Invalid file read range');
+        }
+        final start = offset.clamp(0, totalBytes);
+        await handle.setPosition(start);
+        final bytes = await handle.read(maxBytes);
+        return AgentFileChunk(
+          bytes: bytes,
+          totalBytes: totalBytes,
+          offset: start,
+        );
+      });
+    } finally {
+      await handle.close();
+    }
+  }
+
+  @override
+  Future<List<AgentDirEntry>> listDirectory(String path) async {
+    final resolved = _resolvePath(path);
+    final dir = Directory(resolved);
+    if (!await dir.exists()) {
+      throw FileWriteException(
+        FileWriteErrorKind.io,
+        'Directory does not exist: $resolved',
+      );
+    }
+    final entries = <AgentDirEntry>[];
+    await for (final entity in dir.list(followLinks: false)) {
+      final name = entity.path
+          .replaceAll('\\', '/')
+          .split('/')
+          .lastWhere((s) => s.isNotEmpty, orElse: () => '');
+      if (name.isEmpty) continue;
+      final isDir = entity is Directory;
+      int? size;
+      if (!isDir) {
+        try {
+          size = (await entity.stat()).size;
+        } catch (_) {}
+      }
+      entries.add(AgentDirEntry(name: name, isDirectory: isDir, size: size));
+    }
+    return entries;
   }
 
   @override
@@ -606,6 +698,22 @@ class WslFileSystemAdapter implements FileSystemAdapter {
     offset: offset,
     maxBytes: maxBytes,
   );
+
+  @override
+  Future<T> withSequentialReader<T>(
+    String path,
+    Future<T> Function(
+      Future<AgentFileChunk> Function(int offset, int maxBytes) read,
+    )
+    action,
+  ) async => _local.withSequentialReader(
+    _uncPath(await _resolveLinuxPath(path)),
+    action,
+  );
+
+  @override
+  Future<List<AgentDirEntry>> listDirectory(String path) async =>
+      _local.listDirectory(_uncPath(await _resolveLinuxPath(path)));
 
   @override
   Future<FileWriteResult> commit(
@@ -912,6 +1020,88 @@ class SftpFileSystemAdapter implements FileSystemAdapter {
     } finally {
       await remote.close();
     }
+  }
+
+  @override
+  Future<T> withSequentialReader<T>(
+    String path,
+    Future<T> Function(
+      Future<AgentFileChunk> Function(int offset, int maxBytes) read,
+    )
+    action,
+  ) async {
+    final client = sftp;
+    if (client == null) {
+      throw const FileWriteException(
+        FileWriteErrorKind.notSupported,
+        'SSH session is not connected yet.',
+      );
+    }
+    final resolved = await _resolveRemotePath(path).timeout(
+      opTimeout,
+      onTimeout: () => throw _timeoutException(),
+    );
+    final attrs = await client.stat(resolved).timeout(
+      opTimeout,
+      onTimeout: () => throw _timeoutException(),
+    );
+    final totalBytes = attrs.size ?? 0;
+    final remote = await client.open(resolved).timeout(
+      opTimeout,
+      onTimeout: () => throw _timeoutException(),
+    );
+    try {
+      return await action((offset, maxBytes) async {
+        if (offset < 0 || maxBytes <= 0 || maxBytes > 32768) {
+          throw ArgumentError('Invalid file read range');
+        }
+        final start = offset.clamp(0, totalBytes);
+        final bytes = start == totalBytes
+            ? Uint8List(0)
+            : await remote
+                  .readBytes(length: maxBytes, offset: start)
+                  .timeout(opTimeout, onTimeout: () => throw _timeoutException());
+        return AgentFileChunk(
+          bytes: bytes,
+          totalBytes: totalBytes,
+          offset: start,
+        );
+      });
+    } finally {
+      await remote.close();
+    }
+  }
+
+  @override
+  Future<List<AgentDirEntry>> listDirectory(String path) =>
+      _listDirectoryImpl(path).timeout(
+        opTimeout,
+        onTimeout: () => throw _timeoutException(),
+      );
+
+  Future<List<AgentDirEntry>> _listDirectoryImpl(String path) async {
+    final client = sftp;
+    if (client == null) {
+      throw const FileWriteException(
+        FileWriteErrorKind.notSupported,
+        'SSH session is not connected yet.',
+      );
+    }
+    final resolved = await _resolveRemotePath(path);
+    final items = await client.listdir(resolved);
+    final entries = <AgentDirEntry>[];
+    for (final item in items) {
+      final name = item.filename;
+      if (name == '.' || name == '..') continue;
+      entries.add(
+        AgentDirEntry(
+          name: name,
+          isDirectory: item.attr.isDirectory,
+          size: item.attr.isDirectory ? null : item.attr.size,
+        ),
+      );
+    }
+    return entries;
   }
 
   Future<String> _readContentImpl(String path) async {

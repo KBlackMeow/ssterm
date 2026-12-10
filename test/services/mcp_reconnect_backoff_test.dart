@@ -5,14 +5,14 @@ import 'package:ssterm/models/mcp_server_config.dart';
 import 'package:ssterm/services/mcp_service.dart';
 
 void main() {
-  test('MCP reconnect retries every three seconds after any failure', () {
+  test('MCP reconnect uses exponential backoff capped at 60 seconds', () {
     expect(List.generate(6, McpReconnectBackoff.delayForFailure), const [
       Duration(seconds: 3),
-      Duration(seconds: 3),
-      Duration(seconds: 3),
-      Duration(seconds: 3),
-      Duration(seconds: 3),
-      Duration(seconds: 3),
+      Duration(seconds: 6),
+      Duration(seconds: 12),
+      Duration(seconds: 24),
+      Duration(seconds: 48),
+      Duration(seconds: 60),
     ]);
   });
 

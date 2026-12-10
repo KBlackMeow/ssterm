@@ -23,6 +23,7 @@
 library;
 
 import '../models/agent_config.dart' show DangerousCommandsPolicy;
+import 'sensitive_path_policy.dart';
 
 // ── Dangerous-command classifier ─────────────────────────────────────────
 //
@@ -254,6 +255,37 @@ const List<_BuiltinDangerRule> _builtinDangerRules = [
     'Redis FLUSHALL / FLUSHDB (wipes Redis data)',
     r'\bredis-cli\b[^|;&\n]*\bflush(?:all|db)\b',
   ),
+  // Dynamic shell evaluation (`eval ...`) can hide arbitrary destructive
+  // commands behind string construction and must always be confirmed.
+  _BuiltinDangerRule(
+    'shell-eval',
+    'Dynamic shell code evaluation (eval)',
+    r'(?:^|[;&|]\s*)eval\s+',
+  ),
+  // Decoding obfuscated data straight into a shell or script interpreter.
+  _BuiltinDangerRule(
+    'encoded-pipe-shell',
+    'Piping decoded payload straight into an interpreter',
+    r'\b(?:base64|xxd|openssl)\b[^|]*\|\s*(?:sudo\s+)?(?:bash|sh|zsh|fish|ksh|python\d*|perl|ruby)\b',
+  ),
+  // Destructive SQL statements (DROP DATABASE / SCHEMA / TABLE, TRUNCATE).
+  _BuiltinDangerRule(
+    'destructive-sql',
+    'Destructive SQL statement (DROP / TRUNCATE)',
+    r'\b(?:drop\s+(?:database|schema|table)|truncate\s+table)\b',
+  ),
+  // Network transfer referencing sensitive credential stores or .env files.
+  _BuiltinDangerRule(
+    'sensitive-exfil',
+    'Network command referencing sensitive credential files',
+    r'\b(?:curl|wget|nc|ncat|scp|rsync)\b[^\n]*(?:(?:~|\$HOME|\$\{HOME\}|/root|/home/[^/\s]+|/Users/[^/\s]+)/\.(?:ssterm|ssh|aws|gnupg|netrc|kube/config|docker/config\.json)|/etc/shadow|(?:^|[\s/@:=])\.env(?:\.(?!example\b|sample\b|template\b|dist\b|schema\b)[A-Za-z0-9_-]+)?(?=$|[\s"' "'" r';|&]))',
+  ),
+  // Flushing firewall rules or wiping crontab.
+  _BuiltinDangerRule(
+    'firewall-or-cron-wipe',
+    'Flushing firewall rules (iptables -F) or removing crontab (crontab -r)',
+    r'\b(?:iptables\s+(?:-\S+\s+)*-F\b|crontab\s+(?:-\S+\s+)*-r\b)',
+  ),
 ];
 
 /// Compiled-regex cache for both built-ins and user-defined patterns.
@@ -345,6 +377,11 @@ class CommandSafety {
   static String? reason(String cmd) {
     final s = cmd.trim();
     if (s.isEmpty) return null;
+
+    final sensitive = SensitivePathPolicy.assessCommand(s);
+    if (sensitive.isBlocked) {
+      return sensitive.reason;
+    }
 
     for (final raw in s.split('\n')) {
       final line = raw.trim();

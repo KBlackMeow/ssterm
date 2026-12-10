@@ -20,7 +20,7 @@ part of 'ai_assistant_panel.dart';
 // identical for every reject so the model's heuristic is uniform).
 // ───────────────────────────────────────────────────────────────────────────
 
-class _DangerProposalCard extends StatelessWidget {
+class _DangerProposalCard extends StatefulWidget {
   const _DangerProposalCard({
     required this.proposal,
     required this.onApprove,
@@ -29,11 +29,25 @@ class _DangerProposalCard extends StatelessWidget {
 
   final _DangerProposal proposal;
   final VoidCallback onApprove;
-  final VoidCallback onReject;
+  final void Function({String? reason}) onReject;
+
+  @override
+  State<_DangerProposalCard> createState() => _DangerProposalCardState();
+}
+
+class _DangerProposalCardState extends State<_DangerProposalCard> {
+  bool _rejectFormOpen = false;
+  final _reasonController = TextEditingController();
+
+  @override
+  void dispose() {
+    _reasonController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final p = proposal;
+    final p = widget.proposal;
     final fg = AppColors.maybeOf(context)?.foreground ?? _kFgActive;
     final dim = (AppColors.maybeOf(context)?.foregroundDim ?? _kFgInactive)
         .withValues(alpha: 0.7);
@@ -134,38 +148,90 @@ class _DangerProposalCard extends StatelessWidget {
               style: TextStyle(color: dim, fontSize: 11),
             ),
           ],
+          if (p.rejectReason != null && p.rejectReason!.trim().isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Rejected note: ${p.rejectReason!.trim()}',
+              style: TextStyle(color: dim, fontSize: 11),
+            ),
+          ],
           if (p.state == _DangerProposalState.pending) ...[
             const SizedBox(height: 10),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(
-                  onPressed: onReject,
-                  style: TextButton.styleFrom(
-                    foregroundColor: const Color(0xFFFF6E67),
+            if (_rejectFormOpen) ...[
+              TextField(
+                controller: _reasonController,
+                style: TextStyle(color: fg, fontSize: 12),
+                decoration: InputDecoration(
+                  hintText: 'Optional guidance for AI to continue with a safer plan…',
+                  hintStyle: TextStyle(color: dim, fontSize: 12),
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
                   ),
-                  child: const Text('Reject'),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton(
-                  onPressed: onApprove,
-                  style: ElevatedButton.styleFrom(
-                    // Danger approval shouldn't look as friendly as an
-                    // ordinary "Run" — amber, not green, signals "you
-                    // sure?" right up until the click.  Ordinary
-                    // commands get the same green the old Exec button
-                    // used, so the action still reads as "go".
-                    backgroundColor: (isDanger || isWarning)
-                        ? const Color(0xFFE5C07B)
-                        : const Color(0xFF2E7D32),
-                    foregroundColor: (isDanger || isWarning)
-                        ? Colors.black
-                        : Colors.white,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(4),
+                    borderSide: BorderSide(color: dim.withValues(alpha: 0.4)),
                   ),
-                  child: Text(isDanger ? 'Run anyway' : 'Run'),
                 ),
-              ],
-            ),
+                onSubmitted: (value) => widget.onReject(
+                  reason: value.trim().isEmpty ? null : value.trim(),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => setState(() => _rejectFormOpen = false),
+                    child: Text('Cancel', style: TextStyle(color: dim)),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: () {
+                      final note = _reasonController.text.trim();
+                      widget.onReject(reason: note.isEmpty ? null : note);
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFFF6E67),
+                      foregroundColor: Colors.white,
+                    ),
+                    child: const Text('Send & Reject'),
+                  ),
+                ],
+              ),
+            ] else
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => setState(() => _rejectFormOpen = true),
+                    style: TextButton.styleFrom(foregroundColor: dim),
+                    child: const Text('Reject with note'),
+                  ),
+                  const SizedBox(width: 4),
+                  TextButton(
+                    onPressed: () => widget.onReject(),
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFFFF6E67),
+                    ),
+                    child: const Text('Reject'),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: widget.onApprove,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: (isDanger || isWarning)
+                          ? const Color(0xFFE5C07B)
+                          : const Color(0xFF2E7D32),
+                      foregroundColor: (isDanger || isWarning)
+                          ? Colors.black
+                          : Colors.white,
+                    ),
+                    child: Text(isDanger ? 'Run anyway' : 'Run'),
+                  ),
+                ],
+              ),
           ],
         ],
       ),

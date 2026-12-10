@@ -1,4 +1,7 @@
 import 'dart:io';
+import 'dart:math' show Random;
+
+import 'secret_redactor.dart';
 
 /// Agent 流结束或取消时调用的 HTTP 客户端关闭函数。`force`
 /// 用于要求中断仍在进行的网络请求。
@@ -15,8 +18,21 @@ class AgentStreamClientSession {
     HttpClient Function()? clientFactory,
     AgentHttpClientCloser? clientCloser,
     this.conversationId,
-  }) : _clientFactory = clientFactory ?? HttpClient.new,
+  }) : _clientFactory = clientFactory ?? _defaultClientFactory,
        _clientCloser = clientCloser ?? _closeClient;
+
+  static HttpClient _defaultClientFactory() {
+    final client = HttpClient();
+    // Guard timeout setters for lightweight test HttpClient stubs that only
+    // override request methods via HttpOverrides.
+    try {
+      client.connectionTimeout = const Duration(seconds: 30);
+      client.idleTimeout = const Duration(seconds: 90);
+    } on UnimplementedError {
+      // Ignore on minimal test doubles.
+    }
+    return client;
+  }
 
   final HttpClient Function() _clientFactory;
   final AgentHttpClientCloser _clientCloser;
@@ -71,26 +87,61 @@ class AgentStreamClientSession {
 /// 流式请求遇到限流或瞬时网络错误时使用的重试时序。不同错误类别采用不同延迟；
 /// 永久错误应直接返回，不进入重试。
 class AgentStreamRetryPolicy {
-  static const rateLimitDelay = Duration(seconds: 3);
   static const maxRateLimitRetries = 5;
+  static const maxRetryAfter = Duration(seconds: 30);
+
+  static const _rateLimitDelays = [
+    Duration(seconds: 2),
+    Duration(seconds: 4),
+    Duration(seconds: 8),
+    Duration(seconds: 15),
+    Duration(seconds: 30),
+  ];
+
+  static const _serverErrorDelays = [
+    Duration(seconds: 1),
+    Duration(seconds: 2),
+    Duration(seconds: 4),
+  ];
 
   static const _delays = [
     Duration(milliseconds: 500),
     Duration(milliseconds: 1500),
+    Duration(milliseconds: 3500),
   ];
 
   static Duration? delayAfterAttempt(
     int attempt, {
     bool isRateLimited = false,
+    bool isServerError = false,
+    Duration? retryAfter,
   }) {
     if (isRateLimited) {
-      return attempt >= 1 && attempt <= maxRateLimitRetries
-          ? rateLimitDelay
-          : null;
+      if (attempt < 1 || attempt > maxRateLimitRetries) return null;
+      if (retryAfter != null && retryAfter > Duration.zero) {
+        return retryAfter > maxRetryAfter ? maxRetryAfter : retryAfter;
+      }
+      return _rateLimitDelays[attempt - 1];
+    }
+    if (isServerError) {
+      final index = attempt - 1;
+      if (index < 0 || index >= _serverErrorDelays.length) return null;
+      if (retryAfter != null && retryAfter > Duration.zero) {
+        return retryAfter > maxRetryAfter ? maxRetryAfter : retryAfter;
+      }
+      return _serverErrorDelays[index];
     }
     final index = attempt - 1;
     if (index < 0 || index >= _delays.length) return null;
     return _delays[index];
+  }
+
+  /// Applies bounded +/-20% jitter so concurrent tabs do not thunder-herd.
+  static Duration withJitter(Duration base, [Random? random]) {
+    if (base <= Duration.zero) return Duration.zero;
+    final rng = random ?? Random();
+    final factor = 0.8 + rng.nextDouble() * 0.4;
+    return Duration(milliseconds: (base.inMilliseconds * factor).round());
   }
 
   static bool canRetry({
@@ -101,13 +152,21 @@ class AgentStreamRetryPolicy {
     required bool isActive,
     required bool isTransient,
     bool isRateLimited = false,
+    bool isServerError = false,
+    Duration? retryAfter,
   }) {
-    return delayAfterAttempt(attempt, isRateLimited: isRateLimited) != null &&
+    return delayAfterAttempt(
+              attempt,
+              isRateLimited: isRateLimited,
+              isServerError: isServerError,
+              retryAfter: retryAfter,
+            ) !=
+            null &&
         !hasText &&
         !hasReasoning &&
         !hasToolCalls &&
         isActive &&
-        (isTransient || isRateLimited);
+        (isTransient || isRateLimited || isServerError);
   }
 }
 
@@ -121,7 +180,7 @@ class AgentStreamLogSanitizer {
   );
 
   static String message(Object error) {
-    return '$error'
+    final base = '$error'
         .replaceAllMapped(
           _uriUserInfo,
           (match) => '${match.group(1)}[REDACTED]@',
@@ -130,5 +189,6 @@ class AgentStreamLogSanitizer {
           _sensitiveValue,
           (match) => '${match.group(1)}[REDACTED]',
         );
+    return SecretRedactor.redact(base);
   }
 }

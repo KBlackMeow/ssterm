@@ -52,12 +52,17 @@ class FileBackupService {
     try {
       final content = await readCurrent();
       final root = _root ?? Directory('${(await appDataDir()).path}/backups');
+      await root.create(recursive: true);
+      await _restrictPermissions(root.path, '700');
       final dir = Directory('${root.path}/${_safe(adapterLabel)}');
       await dir.create(recursive: true);
+      await _restrictPermissions(dir.path, '700');
       final target = _safe(Uri.encodeComponent(path));
       final stamp = _stamp(_now());
       final file = File('${dir.path}/${stamp}__$target');
+      await _restrictPermissions(file.path, '600', create: file);
       await file.writeAsString(content, flush: true);
+      await _restrictPermissions(file.path, '600');
       await _prune(dir, target);
       return FileBackup(path: file.path);
     } on FileWriteException catch (e) {
@@ -76,6 +81,20 @@ class FileBackupService {
       try {
         await stale.delete();
       } catch (_) {}
+    }
+  }
+
+  Future<void> _restrictPermissions(
+    String path,
+    String mode, {
+    File? create,
+  }) async {
+    if (Platform.isWindows) return;
+    try {
+      if (create != null && !await create.exists()) await create.create();
+      await Process.run('chmod', [mode, path]);
+    } catch (_) {
+      // Best-effort on filesystems without POSIX permissions.
     }
   }
 

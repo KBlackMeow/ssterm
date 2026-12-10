@@ -3,56 +3,150 @@ import 'dart:io';
 
 import '../utils/app_dir.dart';
 import 'agent_tool_contract.dart';
+import 'secret_redactor.dart';
 
-/// A versioned, inert transcript snapshot. It intentionally excludes native
-/// tool calls/results: those may contain commands, paths, or provider payloads
-/// and must never become executable state after an app restart.
+/// A versioned, inert transcript snapshot. It intentionally excludes raw
+/// provider tool payloads so nothing becomes executable after an app restart,
+/// while optionally retaining redacted, read-only execution summaries and the
+/// latest task plan checklist for continuity.
 class AgentSessionSnapshot {
   const AgentSessionSnapshot({
     required this.sessionId,
     required this.savedAt,
     required this.items,
+    this.plan = const [],
+    this.toolHistory = const [],
     this.runState,
   });
 
   static const schemaVersion = 1;
   static const maxItems = 64;
   static const maxItemCharacters = 12000;
+  static const maxToolHistory = 40;
 
   final String sessionId;
   final DateTime savedAt;
   final List<AgentSessionTranscriptItem> items;
 
+  /// Latest inert `update_plan` checklist steps (`{step, status}`).
+  final List<Map<String, String>> plan;
+
+  /// Compact, DLP-redacted one-line read-only summaries of past tool actions.
+  final List<String> toolHistory;
+
   /// Structured evidence-run state, inert on restore until a controller
   /// explicitly elects to resume it. Provider tool records stay excluded.
   final Map<String, Object?>? runState;
 
+  /// Renders the persisted plan & read-only tool history into a single inert
+  /// context block that can be injected on session restore, or null if empty.
+  String? restoredStateBlock() {
+    if (plan.isEmpty && toolHistory.isEmpty) return null;
+    final buf = StringBuffer('<restored_session_state>\n');
+    if (plan.isNotEmpty) {
+      buf.writeln('Previous plan checklist:');
+      for (final step in plan) {
+        buf.writeln('- [${step['status'] ?? 'pending'}] ${step['step'] ?? ''}');
+      }
+    }
+    if (toolHistory.isNotEmpty) {
+      if (plan.isNotEmpty) buf.writeln();
+      buf.writeln('Recent completed tool actions (inert summary):');
+      for (final line in toolHistory) {
+        buf.writeln('- $line');
+      }
+    }
+    buf.write('</restored_session_state>');
+    return buf.toString();
+  }
+
   factory AgentSessionSnapshot.fromHistory({
     required String sessionId,
     required Iterable<AgentConversationItem> history,
+    List<Map<String, String>> plan = const [],
     Map<String, Object?>? runState,
     DateTime? savedAt,
   }) {
+    final historyList = history.toList(growable: false);
     final items = <AgentSessionTranscriptItem>[];
-    for (final item in history) {
-      if (item.toolCalls.isNotEmpty || item.toolResults.isNotEmpty) continue;
+    final toolSummaries = <String>[];
+    for (var i = 0; i < historyList.length; i++) {
+      final item = historyList[i];
+      if (item.toolCalls.isNotEmpty) {
+        final nextResults = i + 1 < historyList.length
+            ? historyList[i + 1].toolResults
+            : const <AgentToolResult>[];
+        final resultById = {for (final r in nextResults) r.toolCallId: r};
+        for (final call in item.toolCalls) {
+          if (call.name == 'update_plan') continue;
+          final res = resultById[call.id];
+          final status = res == null
+              ? 'unrecorded'
+              : res.isError
+              ? 'error'
+              : 'ok';
+          final summary = _summarizeToolCall(call, status);
+          if (summary != null) toolSummaries.add(summary);
+        }
+        continue;
+      }
+      if (item.toolResults.isNotEmpty) continue;
       final role = item.role;
       final content = item.content;
       if (role == null || content == null || !_isSafeRole(role)) continue;
+      final cleaned = _removeRuntimeContext(content);
+      if (cleaned.trim().isEmpty) continue;
       items.add(
         AgentSessionTranscriptItem(
           role: role,
-          content: _truncate(_removeRuntimeContext(content)),
+          content: _truncate(SecretRedactor.redact(cleaned)),
         ),
       );
     }
     final start = items.length > maxItems ? items.length - maxItems : 0;
+    final toolStart = toolSummaries.length > maxToolHistory
+        ? toolSummaries.length - maxToolHistory
+        : 0;
     return AgentSessionSnapshot(
       sessionId: sessionId,
       savedAt: (savedAt ?? DateTime.now()).toUtc(),
       items: List.unmodifiable(items.sublist(start)),
+      plan: List.unmodifiable([
+        for (final s in plan.take(30))
+          {
+            'step': SecretRedactor.redact((s['step'] ?? '').trim()),
+            'status': (s['status'] ?? 'pending').trim(),
+          },
+      ]),
+      toolHistory: List.unmodifiable(toolSummaries.sublist(toolStart)),
       runState: runState == null ? null : Map.unmodifiable(runState),
     );
+  }
+
+  static String? _summarizeToolCall(AgentToolCall call, String status) {
+    final args = call.arguments;
+    final target = switch (call.name) {
+      'bash' => args['command']?.toString(),
+      'read_file' || 'write_file' || 'edit_file' || 'list_dir' || 'read_image' =>
+        args['path']?.toString(),
+      'grep_file' || 'grep_dir' =>
+        '${args['path'] ?? '.'} /${args['pattern'] ?? ''}/',
+      'glob_files' => '${args['path'] ?? '.'} ${args['pattern'] ?? ''}',
+      'read_output' || 'grep_output' => 'artifact=${args['id'] ?? ''}',
+      'web_search' => args['query']?.toString(),
+      'use_skill' => args['skill_id']?.toString(),
+      'mcp' => '${args['server'] ?? ''}/${args['tool'] ?? ''}',
+      _ => null,
+    };
+    final cleanTarget = target == null
+        ? ''
+        : SecretRedactor.redact(target).replaceAll(RegExp(r'\s+'), ' ').trim();
+    final clipped = cleanTarget.length <= 120
+        ? cleanTarget
+        : '${cleanTarget.substring(0, 119)}…';
+    return clipped.isEmpty
+        ? '${call.name} ($status)'
+        : '${call.name}: $clipped ($status)';
   }
 
   factory AgentSessionSnapshot.fromJson(Object? raw) {
@@ -76,12 +170,37 @@ class AgentSessionSnapshot {
     }
     final parsedSavedAt = DateTime.tryParse(savedAt);
     if (parsedSavedAt == null) throw const FormatException('Invalid save time');
+    final parsedPlan = <Map<String, String>>[];
+    final rawPlan = raw['plan'];
+    if (rawPlan is List) {
+      for (final entry in rawPlan.take(30)) {
+        if (entry is Map &&
+            entry['step'] is String &&
+            entry['status'] is String) {
+          parsedPlan.add({
+            'step': entry['step'] as String,
+            'status': entry['status'] as String,
+          });
+        }
+      }
+    }
+    final parsedToolHistory = <String>[];
+    final rawTools = raw['toolHistory'];
+    if (rawTools is List) {
+      for (final entry in rawTools.take(maxToolHistory)) {
+        if (entry is String && entry.isNotEmpty) {
+          parsedToolHistory.add(entry);
+        }
+      }
+    }
     return AgentSessionSnapshot(
       sessionId: sessionId,
       savedAt: parsedSavedAt.toUtc(),
       items: List.unmodifiable([
         for (final item in rawItems) AgentSessionTranscriptItem.fromJson(item),
       ]),
+      plan: List.unmodifiable(parsedPlan),
+      toolHistory: List.unmodifiable(parsedToolHistory),
       runState: rawRunState == null
           ? null
           : Map<String, Object?>.from(rawRunState),
@@ -94,6 +213,8 @@ class AgentSessionSnapshot {
       'sessionId': sessionId,
       'savedAt': savedAt.toUtc().toIso8601String(),
       'items': items.map((item) => item.toJson()).toList(growable: false),
+      if (plan.isNotEmpty) 'plan': plan,
+      if (toolHistory.isNotEmpty) 'toolHistory': toolHistory,
     };
     final state = runState;
     if (state != null) encoded['runState'] = state;
@@ -111,6 +232,12 @@ class AgentSessionSnapshot {
       .replaceAll(RegExp(r'<session_context>[\s\S]*?</session_context>\s*'), '')
       .replaceAll(
         RegExp(r'<command_environment>[\s\S]*?</command_environment>\s*'),
+        '',
+      )
+      .replaceAll(
+        RegExp(
+          r'<restored_session_state>[\s\S]*?</restored_session_state>\s*',
+        ),
         '',
       );
 }

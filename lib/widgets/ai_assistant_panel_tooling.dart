@@ -5,39 +5,50 @@ part of 'ai_assistant_panel.dart';
 /// Host tool previews and approval UI. Model streaming belongs to AgentRunner.
 extension _AiAgentToolingExt on _AiAssistantOverlayState {
   /// Makes an isolated, constrained decision while a command has produced no
-  /// output. It deliberately uses a fresh HTTP session: the main agent loop is
-  /// awaiting the command and must not have its reusable stream interrupted.
+  /// output. Sends only minimal context (goal summary, command, and output
+  /// tail) instead of replaying the entire conversation history.
   Future<bool> _decideSilentCommand({
     required int gen,
     required AgentConfig config,
+    AgentConfig? auxiliaryConfig,
     required String command,
     required List<String> lastThreeLines,
   }) async {
     if (!mounted || gen != _generation) return false;
     setState(() => _agentLoopStatus = 'Checking silent command…');
+    final goalHint = _briefGoalHint();
     final messages = <AgentConversationItem>[
-      ..._conversationHistory,
       AgentConversationItem.text(
         role: 'user',
         content:
+            '${goalHint == null ? '' : 'Task context: $goalHint\n'}'
             'A command has produced no output for 60 seconds. '
-            'Assess whether this is normal progress. Command: $command\n'
-            'Last output (up to 3 lines):\n${lastThreeLines.join('\n')}\n'
+            'Assess whether this is normal progress (e.g. build, download, test suite) '
+            'or stuck/hung.\n'
+            'Command: $command\n'
+            'Last output (up to 3 lines):\n${lastThreeLines.isEmpty ? '(none)' : lastThreeLines.join('\n')}\n'
             'Reply with exactly CONTINUE to wait another 60 seconds, or STOP to terminate.',
       ),
     ];
     final session = AgentStreamClientSession();
     try {
       final result = LlmService.chatStream(
-        config: config,
+        config: auxiliaryConfig ?? config,
         messages: messages,
         session: session,
+        profile: const AgentRequestProfile(
+          systemPromptOverride:
+              'You are a concise command watchdog. Reply with exactly CONTINUE or STOP.',
+          allowedNativeToolNames: {},
+          maxOutputTokens: 32,
+          reasoningLevel: AgentReasoningLevel.disabled,
+        ),
       );
       var text = '';
       await for (final event in result.stream) {
         if (event.kind == 'text') text += event.content;
       }
-      return text.trim().toUpperCase() == 'CONTINUE';
+      return text.trim().toUpperCase().startsWith('CONTINUE');
     } catch (_) {
       return false;
     } finally {
@@ -46,6 +57,26 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
         setState(() => _agentLoopStatus = 'Executing: $command');
       }
     }
+  }
+
+  String? _briefGoalHint() {
+    final summary = _conversationHistory.summaryContent;
+    if (summary != null && summary.isNotEmpty) {
+      final clean = summary.replaceAll(RegExp(r'\s+'), ' ').trim();
+      return clean.length <= 240 ? clean : '${clean.substring(0, 239)}…';
+    }
+    for (final item in _conversationHistory) {
+      if (item.role == 'user' && item.content != null) {
+        final clean = item.content!
+            .replaceAll(RegExp(r'<session_context>[\s\S]*?</session_context>'), '')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        if (clean.isNotEmpty) {
+          return clean.length <= 240 ? clean : '${clean.substring(0, 239)}…';
+        }
+      }
+    }
+    return null;
   }
 
   Future<String?> _runWebSearch({
@@ -226,6 +257,17 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
     if (!mounted || gen != _generation) {
       return const AgentToolExecution.stopped();
     }
+    String? homeDir;
+    try {
+      homeDir = await adapter.homeDirectory();
+    } catch (_) {
+      homeDir = null;
+    }
+    final highRiskWarning = SensitivePathPolicy.assessWritePath(
+      preview.resolvedPath,
+      workspaceRoot: adapter.currentDirectory,
+      homeDir: homeDir,
+    );
     final proposal = _WriteProposal(
       requestedPath: path,
       resolvedPath: preview.resolvedPath,
@@ -233,6 +275,7 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
       preview: preview,
       agentGeneration: gen,
       previousContent: previousContent,
+      highRiskWarning: highRiskWarning,
     );
     setState(() {
       _messages.add(_ChatMessage.writeProposal(proposal));
@@ -389,10 +432,13 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
     // resume below.
     _pendingWriteProposal = null;
     // Return the decision to the same paused task and original tool call.
+    // A plain reject stops the run; a reject with explicit guidance feeds the
+    // note back so the model can revise its plan.
+    final hasGuidance = reason != null && reason.trim().isNotEmpty;
     await _resumeAgentTool(
       envelope,
       isError: proposal.state != _WriteProposalState.applied,
-      stop: !apply,
+      stop: !apply && !hasGuidance,
     );
   }
 
@@ -502,6 +548,17 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
     if (!mounted || gen != _generation) {
       return const AgentToolExecution.stopped();
     }
+    String? homeDir;
+    try {
+      homeDir = await adapter.homeDirectory();
+    } catch (_) {
+      homeDir = null;
+    }
+    final highRiskWarning = SensitivePathPolicy.assessWritePath(
+      preview.resolvedPath,
+      workspaceRoot: adapter.currentDirectory,
+      homeDir: homeDir,
+    );
     final proposal = _EditProposal(
       requestedPath: path,
       resolvedPath: preview.resolvedPath,
@@ -512,6 +569,7 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
       matchCount: matchResult.matchCount,
       mtime: preview.mtime,
       agentGeneration: gen,
+      highRiskWarning: highRiskWarning,
     );
     setState(() {
       _messages.add(_ChatMessage.editProposal(proposal));
@@ -655,10 +713,11 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
     // `_decideWriteProposal`): keep `_agentEngaged` true across the commit
     // await so mid-commit input queues rather than racing the resume.
     _pendingEditProposal = null;
+    final hasGuidance = reason != null && reason.trim().isNotEmpty;
     await _resumeAgentTool(
       envelope,
       isError: proposal.state != _EditProposalState.applied,
-      stop: !apply,
+      stop: !apply && !hasGuidance,
     );
   }
 
@@ -676,6 +735,7 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
   void _decideDangerProposal(
     _DangerProposal proposal, {
     required bool approve,
+    String? reason,
   }) {
     if (proposal.decision.isCompleted) return;
 
@@ -685,14 +745,18 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
       // staleness check fires and bails out cleanly.
       setState(() => proposal.state = _DangerProposalState.rejected);
       _logAgent('risk_stale level=${proposal.assessment.level.name}');
-      proposal.decision.complete(false);
+      proposal.decision.complete((approved: false, reason: null));
       return;
     }
 
+    final cleanReason = reason?.trim();
     setState(() {
       proposal.state = approve
           ? _DangerProposalState.running
           : _DangerProposalState.rejected;
+      if (!approve && cleanReason != null && cleanReason.isNotEmpty) {
+        proposal.rejectReason = cleanReason;
+      }
     });
     final ruleTag =
         'level=${proposal.assessment.level.name} '
@@ -700,7 +764,10 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
     _logAgent(
       approve ? 'danger_approved $ruleTag' : 'danger_rejected $ruleTag',
     );
-    proposal.decision.complete(approve);
+    proposal.decision.complete((
+      approved: approve,
+      reason: cleanReason == null || cleanReason.isEmpty ? null : cleanReason,
+    ));
   }
 
   /// Resolve a [_QuestionProposal] when the user taps an option button
