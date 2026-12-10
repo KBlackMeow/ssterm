@@ -705,6 +705,10 @@ class AgentConfig {
   /// 危险命令规则和确认策略；始终非空，默认启用 Agent 命令确认。
   DangerousCommandsPolicy dangerousPolicy;
 
+  /// 发送工具输出给模型前是否自动对高置信度密钥（PEM 私钥、已知云/LLM/GitHub
+  /// Token 等）进行 DLP 脱敏；默认开启，界面原始卡片保留供用户查看。
+  bool dlpRedactionEnabled;
+
   /// 是否启用 MCP 工具接入。关闭时即使配置了服务器，
   /// 也不会连接服务器或向模型提供其工具。
   bool mcpEnabled;
@@ -722,6 +726,7 @@ class AgentConfig {
     this.fileWriteEnabled = true,
     this.enabledSkills,
     DangerousCommandsPolicy? dangerousPolicy,
+    this.dlpRedactionEnabled = true,
     this.mcpEnabled = false,
     List<McpServerConfig>? mcpServers,
   }) : dangerousPolicy = dangerousPolicy ?? DangerousCommandsPolicy(),
@@ -764,6 +769,7 @@ class AgentConfig {
     if (enabledSkills != null)
       'enabledSkills': (enabledSkills!.toList()..sort()),
     'dangerousPolicy': dangerousPolicy.toJson(),
+    'dlpRedactionEnabled': dlpRedactionEnabled,
     'mcpEnabled': mcpEnabled,
     if (mcpServers.isNotEmpty)
       'mcpServers': mcpServers.map((s) => s.toJson()).toList(),
@@ -875,6 +881,7 @@ class AgentConfig {
       dangerousPolicy: DangerousCommandsPolicy.fromJson(
         json['dangerousPolicy'] as Map<String, dynamic>?,
       ),
+      dlpRedactionEnabled: json['dlpRedactionEnabled'] as bool? ?? true,
       mcpEnabled: json['mcpEnabled'] as bool? ?? false,
       mcpServers: mcpServers,
     );
@@ -896,6 +903,7 @@ class AgentConfig {
     Set<String>? enabledSkills,
     bool resetEnabledSkills = false,
     DangerousCommandsPolicy? dangerousPolicy,
+    bool? dlpRedactionEnabled,
     bool? mcpEnabled,
     List<McpServerConfig>? mcpServers,
   }) => AgentConfig(
@@ -915,6 +923,7 @@ class AgentConfig {
         ? null
         : (enabledSkills ?? this.enabledSkills),
     dangerousPolicy: dangerousPolicy ?? this.dangerousPolicy,
+    dlpRedactionEnabled: dlpRedactionEnabled ?? this.dlpRedactionEnabled,
     mcpEnabled: mcpEnabled ?? this.mcpEnabled,
     mcpServers: mcpServers ?? List.of(this.mcpServers),
   );

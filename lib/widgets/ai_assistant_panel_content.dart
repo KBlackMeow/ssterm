@@ -123,7 +123,11 @@ class _AiPanelContent extends StatelessWidget {
   /// Approve or Reject.  Same pattern as [onWriteProposalDecision] —
   /// the panel stays a pure view, the state machine lives in
   /// [_AiAssistantOverlayState._decideDangerProposal].
-  final void Function(_DangerProposal proposal, {required bool approve})?
+  final void Function(
+    _DangerProposal proposal, {
+    required bool approve,
+    String? reason,
+  })?
   onDangerProposalDecision;
 
   /// Handler the [_QuestionProposalCard] calls when the user taps a
@@ -736,8 +740,9 @@ class _AiPanelContent extends StatelessWidget {
               ? () {}
               : () => decide(danger, approve: true),
           onReject: decide == null
-              ? () {}
-              : () => decide(danger, approve: false),
+              ? ({String? reason}) {}
+              : ({String? reason}) =>
+                    decide(danger, approve: false, reason: reason),
         ),
       );
     }

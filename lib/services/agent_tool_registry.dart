@@ -134,26 +134,29 @@ class AgentToolRegistry {
       const AgentToolDefinition(
         name: 'read_file',
         description:
-            'Read a bounded byte range of a text file in the active '
-            'local or SSH workspace. Start at offset 0 and use the returned '
-            'next offset to continue; at most 8192 bytes per call.',
+            'Read a bounded slice of a text file in the active local or SSH '
+            'workspace, either by 1-based line range (start_line/end_line) or '
+            'by byte offset.',
         parameters: {
           'path': AgentToolParameter.string(required: true),
-          'offset': AgentToolParameter.integer(required: true),
+          'offset': AgentToolParameter.integer(),
+          'start_line': AgentToolParameter.integer(),
+          'end_line': AgentToolParameter.integer(),
           'max_bytes': AgentToolParameter.integer(),
         },
       ),
       const AgentToolDefinition(
         name: 'grep_file',
         description:
-            'Search one text file in the active local or SSH '
-            'workspace for a literal string. Returns line numbers and at '
-            'most 50 matches from the first MiB. Use bash rg to search '
-            'directories or larger ranges.',
+            'Search one text file in the active local or SSH workspace for a '
+            'literal string or regular expression. Returns line numbers and at '
+            'most 50 matches per 1 MiB slice from offset.',
         parameters: {
           'path': AgentToolParameter.string(required: true),
           'pattern': AgentToolParameter.string(required: true),
           'ignore_case': AgentToolParameter.boolean(),
+          'regex': AgentToolParameter.boolean(),
+          'offset': AgentToolParameter.integer(),
         },
       ),
       const AgentToolDefinition(
@@ -166,6 +169,54 @@ class AgentToolRegistry {
           'id': AgentToolParameter.string(required: true),
           'offset': AgentToolParameter.integer(required: true),
           'max_bytes': AgentToolParameter.integer(),
+        },
+      ),
+      const AgentToolDefinition(
+        name: 'grep_output',
+        description:
+            'Search a stored command or MCP output artifact by literal string '
+            'or regex without paging through the full artifact.',
+        parameters: {
+          'id': AgentToolParameter.string(required: true),
+          'pattern': AgentToolParameter.string(required: true),
+          'ignore_case': AgentToolParameter.boolean(),
+          'regex': AgentToolParameter.boolean(),
+        },
+      ),
+      const AgentToolDefinition(
+        name: 'list_dir',
+        description:
+            'List files and subdirectories in one directory of the active '
+            'local or SSH workspace.',
+        parameters: {
+          'path': AgentToolParameter.string(required: true),
+          'max_entries': AgentToolParameter.integer(),
+          'include_hidden': AgentToolParameter.boolean(),
+        },
+      ),
+      const AgentToolDefinition(
+        name: 'glob_files',
+        description:
+            'Find files matching a glob pattern (e.g. "**/*.dart" or "*.conf") '
+            'under a directory in the active local or SSH workspace.',
+        parameters: {
+          'pattern': AgentToolParameter.string(required: true),
+          'path': AgentToolParameter.string(),
+          'max_results': AgentToolParameter.integer(),
+        },
+      ),
+      const AgentToolDefinition(
+        name: 'grep_dir',
+        description:
+            'Search text across files under a directory in the active local or '
+            'SSH workspace, returning file:line matches.',
+        parameters: {
+          'pattern': AgentToolParameter.string(required: true),
+          'path': AgentToolParameter.string(),
+          'glob': AgentToolParameter.string(),
+          'ignore_case': AgentToolParameter.boolean(),
+          'regex': AgentToolParameter.boolean(),
+          'max_matches': AgentToolParameter.integer(),
         },
       ),
     ];

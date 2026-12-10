@@ -73,6 +73,7 @@ class SkillArchiveImporter {
     final parent = Directory(skillsDirectory)..createSync(recursive: true);
     final staging = await parent.createTemp('.skill-import-$id-');
     try {
+      var actualTotalBytes = 0;
       for (final entry in archive) {
         final relativeParts = paths[entry]!;
         final target = p.joinAll([staging.path, ...relativeParts]);
@@ -85,6 +86,14 @@ class SkillArchiveImporter {
           final bytes = entry.readBytes();
           if (bytes == null) {
             throw const SkillArchiveImportException('无法读取 ZIP 内容。');
+          }
+          // Enforce size cap on actual decompressed bytes, never trusting the
+          // ZIP header's declared `entry.size` (ZIP bomb protection).
+          actualTotalBytes += bytes.length;
+          if (actualTotalBytes > _maxArchiveBytes) {
+            throw const SkillArchiveImportException(
+              '解压后的 Skill 内容不能超过 10 MB。',
+            );
           }
           await File(target)
               .create(recursive: true)

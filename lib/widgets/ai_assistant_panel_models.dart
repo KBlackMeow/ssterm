@@ -342,6 +342,10 @@ class _WriteProposal {
   /// card show a line diff instead of only the new content. Null otherwise.
   final String? previousContent;
 
+  /// Optional high-risk warning (outside workspace, startup scripts, ~/.ssh,
+  /// etc.) shown prominently on the Apply card.
+  final String? highRiskWarning;
+
   /// Generation counter snapshot.  If the user fires off a new agent
   /// request before clicking Apply, `_AiAssistantOverlayState._generation`
   /// bumps and this proposal becomes stale — clicks are silently
@@ -365,6 +369,7 @@ class _WriteProposal {
     required this.preview,
     required this.agentGeneration,
     this.previousContent,
+    this.highRiskWarning,
   });
 }
 
@@ -406,6 +411,10 @@ class _EditProposal {
   /// concurrency token, same as [_WriteProposal.preview]'s mtime.
   final DateTime? mtime;
 
+  /// Optional high-risk warning (outside workspace, startup scripts, ~/.ssh,
+  /// etc.) shown prominently on the Apply card.
+  final String? highRiskWarning;
+
   /// Generation counter snapshot — same staleness convention as
   /// [_WriteProposal.agentGeneration].
   final int agentGeneration;
@@ -429,6 +438,7 @@ class _EditProposal {
     required this.matchCount,
     required this.mtime,
     required this.agentGeneration,
+    this.highRiskWarning,
   });
 }
 
@@ -504,14 +514,12 @@ class _DangerProposal {
 
   _DangerProposalState state = _DangerProposalState.pending;
 
+  /// Optional reason/guidance supplied when rejecting this command.
+  String? rejectReason;
+
   /// Completer the agent loop awaits while the card is on screen.
-  /// We use a Completer (vs the file-write pattern of "tear down loop
-  /// → re-enter on click") because the agent loop is mid-for-loop over
-  /// multiple commands when this fires — pausing in place keeps the
-  /// remaining commands queued without us having to capture and replay
-  /// the iteration state.  Completes with `true` on Approve, `false`
-  /// on Reject (or when staleness detection auto-rejects).
-  final Completer<bool> decision = Completer<bool>();
+  final Completer<({bool approved, String? reason})> decision =
+      Completer<({bool approved, String? reason})>();
 
   _DangerProposal({
     required this.command,

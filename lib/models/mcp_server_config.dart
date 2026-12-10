@@ -63,6 +63,26 @@ class McpServerConfig {
     this.toolCallTimeoutSeconds = 60,
   }) : args = args ?? [];
 
+  // ── Secret redaction ───────────────────────────────────────────────
+
+  /// Sentinel written to config JSON in place of sensitive header/env values
+  /// whose real secrets live in `ApiKeyStorage`.
+  static const secretPlaceholder = '__ssterm_secret__';
+
+  static final _sensitiveKeyRe = RegExp(
+    r'authorization|api[_-]?key|token|secret|passw(?:or)?d|cookie|credential|private[_-]?key|x-auth|bearer',
+    caseSensitive: false,
+  );
+
+  static bool isSensitiveKey(String key) => _sensitiveKeyRe.hasMatch(key);
+
+  static Map<String, String> _redactMap(Map<String, String> source) => {
+    for (final entry in source.entries)
+      entry.key: isSensitiveKey(entry.key) && entry.value.isNotEmpty
+          ? secretPlaceholder
+          : entry.value,
+  };
+
   // ── Serialisation ──────────────────────────────────────────────────
 
   Map<String, dynamic> toJson() => {
@@ -72,9 +92,9 @@ class McpServerConfig {
     'transport': transport.name,
     if (command != null) 'command': command,
     if (args.isNotEmpty) 'args': args,
-    if (env?.isNotEmpty == true) 'env': env,
+    if (env?.isNotEmpty == true) 'env': _redactMap(env!),
     if (url != null) 'url': url,
-    if (headers?.isNotEmpty == true) 'headers': headers,
+    if (headers?.isNotEmpty == true) 'headers': _redactMap(headers!),
     'connectionTimeoutSeconds': connectionTimeoutSeconds,
     'toolCallTimeoutSeconds': toolCallTimeoutSeconds,
   };
@@ -193,12 +213,18 @@ class McpTool {
   /// 调用方不应假设具体 Schema 方言。
   final Map<String, Object?> inputSchema;
 
+  /// Optional MCP ToolAnnotations hints used to grade confirmation risk.
+  final bool? readOnlyHint;
+  final bool? destructiveHint;
+
   const McpTool({
     required this.serverId,
     required this.serverName,
     required this.name,
     required this.description,
     required this.inputSchema,
+    this.readOnlyHint,
+    this.destructiveHint,
   });
 
   /// 发送给模型的唯一工具名，使用 `mcp__<serverId>__<toolName>`

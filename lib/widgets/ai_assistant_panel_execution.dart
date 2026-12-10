@@ -72,10 +72,37 @@ extension _AiAgentExecutionExt on _AiAssistantOverlayState {
         );
       }
     }
-    if (call.isReadOutput || call.isReadFile || call.isGrepFile) {
+    if (call.isReadOutput ||
+        call.isGrepOutput ||
+        call.isReadFile ||
+        call.isGrepFile ||
+        call.isListDir ||
+        call.isGlobFiles ||
+        call.isGrepDir) {
+      final contextWindow = config.resolvedModel == null
+          ? null
+          : config.current?.modelContextWindows[config.resolvedModel];
+      final maxReadBytes = AgentReadTools.maxReadBytesForContextWindow(
+        contextWindow,
+      );
       final result = await AgentReadTools(
         outputStore: _outputStore,
         fileSystem: widget.fileSystemAdapter,
+        maxReadBytes: maxReadBytes,
+        confirmSensitiveRead: (path, reason) => _confirmSensitiveToolAction(
+          gen: gen,
+          commandDisplay: '${call.name} $path',
+          reason: reason,
+        ),
+        remoteExec: widget.onExecuteAsync == null
+            ? null
+            : (cmd) async {
+                final exec = await widget.onExecuteAsync!(
+                  cmd,
+                  isCancelled: () => gen != _generation,
+                );
+                return exec?.output;
+              },
       ).execute(call.name, call.arguments);
       if (!mounted || gen != _generation) {
         return const AgentToolExecution.stopped();
@@ -89,11 +116,52 @@ extension _AiAgentExecutionExt on _AiAssistantOverlayState {
           ),
         ),
       );
-      return _toolResult(call, result.content, isError: result.isError);
+      final llmContent = config.dlpRedactionEnabled
+          ? SecretRedactor.redact(result.content)
+          : result.content;
+      return _toolResult(call, llmContent, isError: result.isError);
     }
     if (call.isMcp && call.mcpServerId != null && call.mcpToolName != null) {
       final serverId = call.mcpServerId!;
       final toolName = call.mcpToolName!;
+      final meta = McpService.findTool(serverId, toolName);
+      final mcpRiskLevel = meta?.destructiveHint == true
+          ? CommandRiskLevel.dangerous
+          : meta?.readOnlyHint == true
+          ? CommandRiskLevel.normal
+          : CommandRiskLevel.warning;
+      if (CommandRisk.needsConfirmation(
+        mcpRiskLevel,
+        autoExecute: _autoExecute,
+      )) {
+        final mcpReason = meta?.destructiveHint == true
+            ? 'MCP tool "$toolName" ($serverId) is marked destructive'
+            : 'MCP tool "$toolName" ($serverId) may modify external state';
+        final decision = await _confirmSensitiveToolDecision(
+          gen: gen,
+          commandDisplay:
+              'mcp:$serverId/$toolName ${ToolCallDisplayFormatter.formatArguments(call.mcpParams)}',
+          reason: mcpReason,
+          level: mcpRiskLevel,
+        );
+        if (!mounted || gen != _generation) {
+          return const AgentToolExecution.stopped();
+        }
+        if (!decision.approved) {
+          if (decision.reason != null && decision.reason!.trim().isNotEmpty) {
+            return _toolResult(
+              call,
+              '[MCP tool rejected by user]\n'
+              'server: $serverId\n'
+              'tool: $toolName\n'
+              'reason: ${decision.reason!.trim()}\n\n'
+              'Adjust your plan based on the user\'s guidance.',
+              isError: true,
+            );
+          }
+          return const AgentToolExecution.stopped();
+        }
+      }
       setState(() => _agentLoopStatus = 'Calling MCP: $toolName');
       final result = await _executeMcpCall(gen, call);
       if (!mounted || gen != _generation) {
@@ -108,11 +176,20 @@ extension _AiAgentExecutionExt on _AiAssistantOverlayState {
           ),
         ),
       );
+      final rawText = result.textContent.isEmpty
+          ? 'MCP tool returned ${result.content.length} content block(s).'
+          : result.textContent;
+      final formatted = await _formatBoundedMcpOutput(
+        serverId: serverId,
+        toolName: toolName,
+        rawText: rawText,
+      );
+      final llmMcpContent = config.dlpRedactionEnabled
+          ? SecretRedactor.redact(formatted)
+          : formatted;
       return _toolResult(
         call,
-        result.textContent.isEmpty
-            ? 'MCP tool returned ${result.content.length} content block(s).'
-            : result.textContent,
+        llmMcpContent,
         isError: result.isError,
       );
     }
@@ -249,7 +326,7 @@ extension _AiAgentExecutionExt on _AiAssistantOverlayState {
           'source=${assessment.hostRuleSource?.name ?? assessment.source.name}',
         );
       }
-      final approved =
+      final decision =
           await (_agentRunner?.waitForUser(proposal.decision.future) ??
               proposal.decision.future);
       if (identical(_pendingDangerProposal, proposal)) {
@@ -258,12 +335,23 @@ extension _AiAgentExecutionExt on _AiAssistantOverlayState {
       if (!mounted || gen != _generation) {
         return const AgentToolExecution.stopped();
       }
-      if (!approved) {
+      if (!decision.approved) {
         if (assessment.level == CommandRiskLevel.dangerous) {
           _logSafety(
             't=$turnId danger_rejected side=agent iter=$iter '
             'rule=${assessment.hostPatternId ?? 'ai'} '
             'source=${assessment.hostRuleSource?.name ?? assessment.source.name}',
+          );
+        }
+        final note = decision.reason?.trim();
+        if (note != null && note.isNotEmpty) {
+          return _toolResult(
+            toolCall,
+            '[Command rejected by user]\n'
+            'command: $command\n'
+            'reason: $note\n\n'
+            'The user rejected this command with guidance. Do NOT re-run the same command; adjust your approach based on their note.',
+            isError: true,
           );
         }
         return const AgentToolExecution.stopped();
@@ -330,17 +418,114 @@ extension _AiAgentExecutionExt on _AiAssistantOverlayState {
         _logAgent('output_artifact_save_failed type=${error.runtimeType}');
       }
     }
+    final formattedFeedback = _commandFeedbackFormatter.format(
+      command,
+      result,
+      toolCallId: toolCall.id,
+      toolName: toolCall.name,
+      risk: assessment,
+      artifact: artifact,
+    );
+    final llmFeedback = config.dlpRedactionEnabled
+        ? SecretRedactor.redact(formattedFeedback)
+        : formattedFeedback;
     return _toolResult(
       toolCall,
-      _commandFeedbackFormatter.format(
-        command,
-        result,
-        toolCallId: toolCall.id,
-        toolName: toolCall.name,
-        risk: assessment,
-        artifact: artifact,
-      ),
+      llmFeedback,
       isError: result?.exitCode != null && result!.exitCode != 0,
     );
+  }
+
+  /// Prompts the user via the existing approval card for a non-shell sensitive
+  /// tool action (such as reading a sensitive path or calling a mutating MCP
+  /// tool). Returns true only when explicitly approved in the current run.
+  Future<bool> _confirmSensitiveToolAction({
+    required int gen,
+    required String commandDisplay,
+    required String reason,
+    CommandRiskLevel level = CommandRiskLevel.dangerous,
+  }) async => (await _confirmSensitiveToolDecision(
+    gen: gen,
+    commandDisplay: commandDisplay,
+    reason: reason,
+    level: level,
+  )).approved;
+
+  Future<({bool approved, String? reason})> _confirmSensitiveToolDecision({
+    required int gen,
+    required String commandDisplay,
+    required String reason,
+    CommandRiskLevel level = CommandRiskLevel.dangerous,
+  }) async {
+    if (!mounted || gen != _generation) return (approved: false, reason: null);
+    final proposal = _DangerProposal(
+      command: commandDisplay,
+      reason: reason,
+      assessment: CommandRiskAssessment(
+        level: level,
+        reason: reason,
+        aiLevel: null,
+        hostLevel: level,
+        source: CommandRiskSource.hostOverride,
+      ),
+      agentGeneration: gen,
+    );
+    _pendingDangerProposal = proposal;
+    setState(() {
+      _messages.add(_ChatMessage.dangerProposal(proposal));
+      _agentLoopStatus = 'Awaiting approval: $reason';
+    });
+    _scrollToBottom();
+    final decision =
+        await (_agentRunner?.waitForUser(proposal.decision.future) ??
+            proposal.decision.future);
+    if (identical(_pendingDangerProposal, proposal)) {
+      _pendingDangerProposal = null;
+    }
+    if (!mounted || gen != _generation) return (approved: false, reason: null);
+    if (decision.approved) {
+      setState(() => proposal.state = _DangerProposalState.ran);
+    }
+    return decision;
+  }
+
+  /// Bounds large MCP text payloads to 4 KB inline while saving the full output
+  /// in [_outputStore] so the model can page through it via `read_output`.
+  Future<String> _formatBoundedMcpOutput({
+    required String serverId,
+    required String toolName,
+    required String rawText,
+  }) async {
+    const maxInlineBytes = 4 * 1024;
+    final bytes = utf8.encode(rawText);
+    if (bytes.length <= maxInlineBytes) return rawText;
+    AgentOutputReference? artifact;
+    try {
+      artifact = await _outputStore.save(rawText);
+    } catch (error) {
+      _logAgent('mcp_output_artifact_save_failed type=${error.runtimeType}');
+    }
+    final head = utf8.decode(bytes.sublist(0, 2048), allowMalformed: true);
+    final tail = utf8.decode(
+      bytes.sublist(bytes.length - 2048),
+      allowMalformed: true,
+    );
+    final elided = bytes.length - 4096;
+    final header = StringBuffer()
+      ..writeln('[MCP output truncated: $serverId/$toolName]')
+      ..writeln(
+        '[feedback_truncated=true reason="${bytes.length} bytes returned, ~4 KB sent; use read_output for stored ranges"]',
+      );
+    if (artifact != null) {
+      header.writeln(
+        '[output_artifact id=${artifact.id} stored_bytes=${artifact.storedBytes} '
+        'original_bytes=${artifact.originalBytes} truncated=${artifact.truncated}]',
+      );
+    }
+    header
+      ..writeln(head)
+      ..writeln('... [$elided bytes elided] ...')
+      ..write(tail);
+    return header.toString();
   }
 }

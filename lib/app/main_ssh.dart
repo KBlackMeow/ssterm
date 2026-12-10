@@ -835,6 +835,7 @@ abstract class _TerminalHomeSshMethods extends _TerminalHomeLocalMethods {
           client,
           tab.agentCwd ?? '/',
           command,
+          sftp: tab.sftp,
           isCancelled: cancellationRequested,
           onUpdate: onUpdate,
           onSilence: onSilence,

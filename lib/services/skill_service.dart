@@ -191,14 +191,19 @@ class SkillService {
     final cappedBody = body.length > _maxListingDescChars * 2 + 32
         ? '${body.substring(0, _maxListingDescChars * 2 + 28)}…'
         : body;
-    // Escape `"` so a description containing a literal quote can't break
-    // the path attribute.  `<` / `&` are left as-is — they would only
-    // matter if a SKILL.md author put a literal XML tag in their desc,
-    // which we treat as the author's choice (and is in fact common when
-    // referencing other tag names in prose).
-    final safePath = s.fullPath.replaceAll('"', '&quot;');
-    return '<agent_skill id="${s.id}" path="$safePath">$cappedBody</agent_skill>';
+    // Escape XML special characters so an untrusted/shared SKILL.md
+    // description or path cannot break out of `<agent_skill>` tags and inject
+    // system-level instructions.
+    final safePath = _escapeXml(s.fullPath);
+    final safeBody = _escapeXml(cappedBody);
+    return '<agent_skill id="${_escapeXml(s.id)}" path="$safePath">$safeBody</agent_skill>';
   }
+
+  static String _escapeXml(String value) => value
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;');
 
   static String _truncate(String s, int cap) {
     if (s.length <= cap) return s;

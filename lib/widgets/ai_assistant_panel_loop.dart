@@ -49,8 +49,7 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
       model: LlmAgentModel(
         config,
         conversationId: _sessionStore.sessionId,
-        planEnabled: () =>
-            runner.toolCallCount >= AgentRunner.planAfterToolCalls,
+        planEnabled: () => config.planToolEnabled,
       ),
       contextBudget: AgentContextBudget.forContextWindow(
         config.resolvedModel == null
@@ -59,15 +58,15 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
       ),
       budget: AgentExecutionBudget.standard(),
       lastPromptTokenCount: _lastAgentPromptTokenCount,
+      isConcurrentReadOnly: (call) => _isConcurrentReadOnlyCall(call, config),
+      maxReadOnlyConcurrency: 4,
       registry: () => AgentToolRegistry.build(
         webSearchEnabled: config.webSearchEnabled,
         fileWriteEnabled: config.fileWriteEnabled,
         skillsEnabled: SkillService.filterEnabled(
           config.enabledSkills,
         ).isNotEmpty,
-        planEnabled:
-            config.planToolEnabled &&
-            runner.toolCallCount >= AgentRunner.planAfterToolCalls,
+        planEnabled: config.planToolEnabled,
         mcpTools: config.mcpEnabled ? McpService.allTools : const [],
         imageInputEnabled:
             config.current == null ||
@@ -258,6 +257,7 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
             if (canContinue) _continuableNotice = notice;
           });
         case AgentPlanUpdated(:final steps):
+          _latestPlanSteps = steps;
           final text = _planMarkdown(steps);
           setState(() {
             final old = _planMessage == null
@@ -321,4 +321,52 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
               LlmService.estimateReasoningTokenCount(reply.reasoning);
     message.hasExactReasoningTokenCount = reply.reasoningTokenCount != null;
   }
+
+  /// Returns true iff [call] is a pure read-only operation that will neither
+  /// mutate workspace/cwd state nor pause for user approval, so adjacent calls
+  /// can safely run concurrently.
+  bool _isConcurrentReadOnlyCall(AgentToolCall call, AgentConfig config) {
+    switch (call.name) {
+      case 'read_output':
+      case 'grep_output':
+      case 'web_search':
+        return true;
+      case 'read_file':
+      case 'grep_file':
+      case 'list_dir':
+      case 'glob_files':
+      case 'grep_dir':
+        final rawPath = call.arguments['path'];
+        if (rawPath is String && rawPath.trim().isNotEmpty) {
+          if (!SensitivePathPolicy.assessReadPath(rawPath).isAllowed) {
+            return false;
+          }
+        }
+        return true;
+      case 'mcp':
+        final serverId = call.arguments['server'];
+        final toolName = call.arguments['tool'];
+        if (serverId is! String || toolName is! String) return false;
+        return McpService.findTool(serverId, toolName)?.readOnlyHint == true;
+      case 'bash':
+        final cmd = call.arguments['command'];
+        if (cmd is! String || cmd.trim().isEmpty) return false;
+        if (_commandMayChangeDirectory(cmd)) return false;
+        if (CommandSafety.reason(cmd) != null) return false;
+        if (!CommandReadOnly.isReadOnly(cmd)) return false;
+        final assessment = CommandRisk.assess(
+          command: cmd,
+          aiLevel: call.arguments['risk_level'] as String?,
+          aiReason: call.arguments['risk_reason'] as String?,
+          policy: config.dangerousPolicy,
+        );
+        return assessment.level == CommandRiskLevel.normal;
+      default:
+        return false;
+    }
+  }
+
+  static bool _commandMayChangeDirectory(String command) => RegExp(
+    r'(?:^|[;&|\n])\s*(?:cd|pushd|popd)\b',
+  ).hasMatch(command);
 }

@@ -54,6 +54,8 @@ class AgentOutputStore {
   final int maxSessionBytes;
   final int maxReadBytes;
   int? _storedBytes;
+  bool _dirRestricted = false;
+  int _saveSeq = 0;
 
   Future<AgentOutputReference> save(String output) async {
     final bytes = utf8.encode(output);
@@ -66,16 +68,18 @@ class AgentOutputStore {
             ).consumed,
           )
         : bytes;
-    final used = await _currentStoredBytes();
-    if (used + stored.length > maxSessionBytes) {
-      throw StateError('Agent output artifact session limit reached');
-    }
     final root = await _directory();
     await root.create(recursive: true);
-    await _restrictPermissions(root.path, '700');
+    if (!_dirRestricted) {
+      await _restrictPermissions(root.path, '700');
+      _dirRestricted = true;
+    }
+    var used = await _currentStoredBytes();
+    if (used + stored.length > maxSessionBytes) {
+      used = await _evictOldest(root, neededBytes: stored.length, currentUsed: used);
+    }
     final id = _newId();
     final target = File('${root.path}/$id.bin');
-    await _restrictPermissions(target.path, '600', create: target);
     await target.writeAsBytes(stored, flush: true);
     await _restrictPermissions(target.path, '600');
     _storedBytes = used + stored.length;
@@ -86,6 +90,92 @@ class AgentOutputStore {
       truncated: stored.length < bytes.length,
       preview: _preview(stored),
     );
+  }
+
+  /// Evicts oldest artifact files (FIFO by modification time / filename) until
+  /// [neededBytes] fits within [maxSessionBytes].
+  Future<int> _evictOldest(
+    Directory root, {
+    required int neededBytes,
+    required int currentUsed,
+  }) async {
+    final pattern = RegExp(r'^out-[a-f0-9]+\.bin$');
+    final entries = <({File file, DateTime modified, int size})>[];
+    if (await root.exists()) {
+      await for (final entity in root.list(followLinks: false)) {
+        if (entity is File && pattern.hasMatch(entity.uri.pathSegments.last)) {
+          try {
+            final stat = await entity.stat();
+            entries.add((
+              file: entity,
+              modified: stat.modified,
+              size: stat.size,
+            ));
+          } catch (_) {}
+        }
+      }
+    }
+    entries.sort((a, b) {
+      final byTime = a.modified.compareTo(b.modified);
+      return byTime != 0 ? byTime : a.file.path.compareTo(b.file.path);
+    });
+    var used = currentUsed;
+    for (final entry in entries) {
+      if (used + neededBytes <= maxSessionBytes) break;
+      try {
+        await entry.file.delete();
+        used = max(0, used - entry.size);
+      } catch (_) {}
+    }
+    return used;
+  }
+
+  /// Searches a stored output artifact by literal or regular expression,
+  /// returning line-numbered matches bounded to 8 KB / [maxMatches].
+  Future<String> search(
+    String id, {
+    required String pattern,
+    bool ignoreCase = false,
+    bool regex = false,
+    int maxMatches = 50,
+  }) async {
+    if (!RegExp(r'^out-[a-f0-9]+$').hasMatch(id)) {
+      throw ArgumentError.value(id, 'id', 'must be an opaque artifact id');
+    }
+    if (pattern.isEmpty) throw ArgumentError('Search pattern is empty.');
+    final target = File('${(await _directory()).path}/$id.bin');
+    if (!await target.exists()) {
+      throw StateError('Agent output artifact missing');
+    }
+    final re = regex ? RegExp(pattern, caseSensitive: !ignoreCase) : null;
+    final needle = ignoreCase ? pattern.toLowerCase() : pattern;
+    final content = utf8.decode(await target.readAsBytes(), allowMalformed: true);
+    final lines = const LineSplitter().convert(content);
+    final matches = <String>[];
+    const maxResultBytes = 8 * 1024;
+    var resultBytes = 0;
+    var hitLimit = false;
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final matched = re != null
+          ? re.hasMatch(line)
+          : (ignoreCase ? line.toLowerCase() : line).contains(needle);
+      if (!matched) continue;
+      final clipped = line.length <= 500 ? line : '${line.substring(0, 499)}…';
+      final rendered = '${i + 1}: $clipped';
+      final size = utf8.encode(rendered).length + 1;
+      if (matches.length >= maxMatches || resultBytes + size > maxResultBytes) {
+        hitLimit = true;
+        break;
+      }
+      matches.add(rendered);
+      resultBytes += size;
+    }
+    final status = hitLimit
+        ? 'Match/output limit reached.'
+        : 'Scanned ${lines.length} line(s).';
+    return '[Search output $id: ${matches.length} match(es)]\n'
+        '${matches.isEmpty ? '(none)' : matches.join('\n')}\n$status';
   }
 
   Future<String> read(
@@ -180,12 +270,13 @@ class AgentOutputStore {
   }
 
   String _newId() {
+    final seq = (++_saveSeq).toRadixString(16).padLeft(4, '0');
     final random = Random.secure();
     final suffix = List<int>.generate(
-      12,
+      10,
       (_) => random.nextInt(256),
     ).map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
-    return 'out-$suffix';
+    return 'out-$seq$suffix';
   }
 
   String _preview(List<int> bytes) {

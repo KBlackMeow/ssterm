@@ -103,16 +103,13 @@ void main() {
   });
 
   test(
-    'panel advertises update_plan only when enabled and after the run proves multi-step',
+    'panel advertises update_plan stably from turn 1 when enabled (prompt-cache friendly)',
     () {
       final source = File(
         'lib/widgets/ai_assistant_panel_loop.dart',
       ).readAsStringSync();
-      expect(source, contains('config.planToolEnabled'));
-      expect(
-        source,
-        contains('runner.toolCallCount >= AgentRunner.planAfterToolCalls'),
-      );
+      expect(source, contains('planEnabled: config.planToolEnabled'));
+      expect(source, contains('planEnabled: () => config.planToolEnabled'));
       expect(source, contains('AgentPlanUpdated'));
     },
   );

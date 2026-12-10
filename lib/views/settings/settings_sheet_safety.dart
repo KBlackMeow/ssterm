@@ -120,21 +120,49 @@ extension _SafetySettingsExt on _SettingsPageState {
         side: const BorderSide(color: _kDivider),
       ),
       clipBehavior: Clip.antiAlias,
-      child: SwitchListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
-        dense: true,
-        title: const Text(
-          'Require confirmation for agent commands',
-          style: TextStyle(color: _kFg, fontSize: 13),
-        ),
-        subtitle: const Text(
-          'Controls optional built-in and custom danger rules. Catastrophic '
-          'rules always remain enabled and always require confirmation.',
-          style: TextStyle(color: _kFgMuted, fontSize: 11, height: 1.3),
-        ),
-        value: _dangerPolicy.agentConfirmEnabled,
-        activeThumbColor: _kAccent,
-        onChanged: (v) => _updatePolicy((p) => p.agentConfirmEnabled = v),
+      child: Column(
+        children: [
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 0,
+            ),
+            dense: true,
+            title: const Text(
+              'Require confirmation for agent commands',
+              style: TextStyle(color: _kFg, fontSize: 13),
+            ),
+            subtitle: const Text(
+              'Controls optional built-in and custom danger rules. Catastrophic '
+              'rules always remain enabled and always require confirmation.',
+              style: TextStyle(color: _kFgMuted, fontSize: 11, height: 1.3),
+            ),
+            value: _dangerPolicy.agentConfirmEnabled,
+            activeThumbColor: _kAccent,
+            onChanged: (v) => _updatePolicy((p) => p.agentConfirmEnabled = v),
+          ),
+          const Divider(height: 1, color: _kDivider),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 0,
+            ),
+            dense: true,
+            title: const Text(
+              'Redact secrets before sending to AI (DLP)',
+              style: TextStyle(color: _kFg, fontSize: 13),
+            ),
+            subtitle: const Text(
+              'Masks private keys, cloud/LLM/GitHub tokens, and credential URLs '
+              'in tool output sent to the model while keeping local cards intact.',
+              style: TextStyle(color: _kFgMuted, fontSize: 11, height: 1.3),
+            ),
+            value: _agentConfig.dlpRedactionEnabled,
+            activeThumbColor: _kAccent,
+            onChanged: (v) =>
+                _agentApply(_agentConfig.copyWith(dlpRedactionEnabled: v)),
+          ),
+        ],
       ),
     );
   }

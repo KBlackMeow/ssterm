@@ -190,72 +190,104 @@ class AgentProviderTools {
   ];
 
   /// Serializes the shared transcript to Anthropic Messages content blocks.
+  /// Merges consecutive `user` turns (for example, a pinned goal followed by a
+  /// compaction summary) because Anthropic requires alternating roles.
   static List<Map<String, Object?>> anthropicMessages(
     Iterable<AgentConversationItem> transcript,
-  ) => [
-    for (final item in answeredTranscript(transcript))
-      if (item.role != null)
-        {
-          'role': item.role!,
-          'content': item.images.isEmpty
-              ? item.content ?? ''
-              : [
-                  {'type': 'text', 'text': item.content ?? ''},
-                  for (final image in item.images)
-                    {
-                      'type': 'image',
-                      'source': {
-                        'type': 'base64',
-                        'media_type': image.mimeType,
-                        'data': image.base64Data,
+  ) {
+    final raw = <Map<String, Object?>>[
+      for (final item in answeredTranscript(transcript))
+        if (item.role != null)
+          {
+            'role': item.role!,
+            'content': item.images.isEmpty
+                ? item.content ?? ''
+                : [
+                    {'type': 'text', 'text': item.content ?? ''},
+                    for (final image in item.images)
+                      {
+                        'type': 'image',
+                        'source': {
+                          'type': 'base64',
+                          'media_type': image.mimeType,
+                          'data': image.base64Data,
+                        },
                       },
-                    },
-                ],
-        }
-      else if (item.toolCalls.isNotEmpty)
-        {
-          'role': 'assistant',
-          'content': [
-            for (final thinking in item.thinkingBlocks)
-              thinking.toAnthropicJson(),
-            if (item.content != null && item.content!.isNotEmpty)
-              {'type': 'text', 'text': item.content},
-            for (final call in item.toolCalls)
-              {
-                'type': 'tool_use',
-                'id': call.id,
-                'name': call.providerName ?? call.name,
-                'input': call.providerArguments ?? call.arguments,
-              },
-          ],
-        }
-      else if (item.toolResults.isNotEmpty)
-        {
-          'role': 'user',
-          'content': [
-            for (final result in item.toolResults)
-              {
-                'type': 'tool_result',
-                'tool_use_id': result.toolCallId,
-                'content': result.images.isEmpty
-                    ? result.content
-                    : [
-                        {'type': 'text', 'text': result.content},
-                        for (final image in result.images)
-                          {
-                            'type': 'image',
-                            'source': {
-                              'type': 'base64',
-                              'media_type': image.mimeType,
-                              'data': image.base64Data,
+                  ],
+          }
+        else if (item.toolCalls.isNotEmpty)
+          {
+            'role': 'assistant',
+            'content': [
+              for (final thinking in item.thinkingBlocks)
+                thinking.toAnthropicJson(),
+              if (item.content != null && item.content!.isNotEmpty)
+                {'type': 'text', 'text': item.content},
+              for (final call in item.toolCalls)
+                {
+                  'type': 'tool_use',
+                  'id': call.id,
+                  'name': call.providerName ?? call.name,
+                  'input': call.providerArguments ?? call.arguments,
+                },
+            ],
+          }
+        else if (item.toolResults.isNotEmpty)
+          {
+            'role': 'user',
+            'content': [
+              for (final result in item.toolResults)
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': result.toolCallId,
+                  'content': result.images.isEmpty
+                      ? result.content
+                      : [
+                          {'type': 'text', 'text': result.content},
+                          for (final image in result.images)
+                            {
+                              'type': 'image',
+                              'source': {
+                                'type': 'base64',
+                                'media_type': image.mimeType,
+                                'data': image.base64Data,
+                              },
                             },
-                          },
-                      ],
-                if (result.isError) 'is_error': true,
-              },
-          ],
-        },
-  ];
+                        ],
+                  if (result.isError) 'is_error': true,
+                },
+            ],
+          },
+    ];
+    final merged = <Map<String, Object?>>[];
+    for (final msg in raw) {
+      if (merged.isNotEmpty &&
+          merged.last['role'] == 'user' &&
+          msg['role'] == 'user') {
+        final prevBlocks = _anthropicContentBlocks(merged.last['content']);
+        final nextBlocks = _anthropicContentBlocks(msg['content']);
+        merged[merged.length - 1] = {
+          'role': 'user',
+          'content': [...prevBlocks, ...nextBlocks],
+        };
+      } else {
+        merged.add(msg);
+      }
+    }
+    return merged;
+  }
+
+  static List<Map<String, Object?>> _anthropicContentBlocks(Object? content) {
+    if (content is List) {
+      return content.whereType<Map<String, Object?>>().toList();
+    }
+    if (content is String) {
+      return [
+        {'type': 'text', 'text': content},
+      ];
+    }
+    return const [];
+  }
 
   /// Serializes the shared transcript to Gemini `contents`.
   static List<Map<String, Object?>> geminiContents(

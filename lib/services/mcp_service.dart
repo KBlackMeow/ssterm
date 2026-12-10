@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:mcp_dart/mcp_dart.dart';
 
 import '../models/mcp_server_config.dart';
+import 'mcp_secret_storage.dart';
 
 /// Manages MCP (Model Context Protocol) server connections, tool discovery,
 /// and tool invocation for the ssterm agent.
@@ -281,7 +282,11 @@ class McpService {
             'MCP tool call timed out after ${entry.config.toolCallTimeoutSeconds}s.',
       );
     } on McpError catch (e) {
-      unawaited(_handleFailure(entry, 'MCP error (${e.code}): ${e.message}'));
+      // Tool/argument-level JSON-RPC errors (-32600..-32602 or app errors)
+      // must NOT tear down a healthy MCP server connection.
+      if (_isConnectionFatalMcpError(e)) {
+        unawaited(_handleFailure(entry, 'MCP error (${e.code}): ${e.message}'));
+      }
       return McpToolResult.clientError(
         serverId: serverId,
         toolName: toolName,
@@ -295,6 +300,22 @@ class McpService {
         message: '$e',
       );
     }
+  }
+
+  /// Returns true only when an [McpError] indicates a broken session/transport
+  /// rather than a caller argument or tool-execution rejection.
+  static bool _isConnectionFatalMcpError(McpError error) {
+    // JSON-RPC standard non-fatal request/tool errors:
+    // -32600 Invalid Request, -32601 Method not found, -32602 Invalid params.
+    if (error.code == -32600 || error.code == -32601 || error.code == -32602) {
+      return false;
+    }
+    final msg = error.message.toLowerCase();
+    return msg.contains('closed') ||
+        msg.contains('disconnect') ||
+        msg.contains('transport') ||
+        msg.contains('connection') ||
+        msg.contains('not initialized');
   }
 
   /// Broadcast stream of server state changes for UI reactivity.
@@ -502,32 +523,33 @@ class _ServerEntry {
       ),
     );
 
+    final resolvedConfig = await McpSecretStorage.resolveSecretsFor(config);
     final Transport transport;
-    switch (config.transport) {
+    switch (resolvedConfig.transport) {
       case McpTransportType.stdio:
-        if (config.command == null || config.command!.isEmpty) {
+        if (resolvedConfig.command == null || resolvedConfig.command!.isEmpty) {
           throw ArgumentError('stdio transport requires a command');
         }
         transport = StdioClientTransport(
           StdioServerParameters(
-            command: config.command!,
-            args: config.args,
-            environment: config.env?.map((k, v) => MapEntry(k, v)),
+            command: resolvedConfig.command!,
+            args: resolvedConfig.args,
+            environment: resolvedConfig.env?.map((k, v) => MapEntry(k, v)),
           ),
         );
         break;
 
       case McpTransportType.streamableHttp:
-        if (config.url == null || config.url!.isEmpty) {
+        if (resolvedConfig.url == null || resolvedConfig.url!.isEmpty) {
           throw ArgumentError('Streamable HTTP transport requires a URL');
         }
         final opts = StreamableHttpClientTransportOptions(
-          requestInit: config.headers != null
-              ? {'headers': config.headers}
+          requestInit: resolvedConfig.headers != null
+              ? {'headers': resolvedConfig.headers}
               : null,
         );
         transport = StreamableHttpClientTransport(
-          Uri.parse(config.url!),
+          Uri.parse(resolvedConfig.url!),
           opts: opts,
         );
         break;
@@ -549,6 +571,8 @@ class _ServerEntry {
         name: t.name,
         description: (t.description ?? '').trim(),
         inputSchema: t.inputSchema.toJson().cast<String, Object?>(),
+        readOnlyHint: t.annotations?.readOnlyHint,
+        destructiveHint: t.annotations?.destructiveHint,
       );
     }).toList();
   }
@@ -581,10 +605,16 @@ class _ServerEntry {
   }
 }
 
-/// Fixed three-second interval for failed MCP reconnections.
+/// Exponential backoff for failed MCP reconnections (3s → 6s → 12s → 24s → 48s → 60s).
 class McpReconnectBackoff {
   const McpReconnectBackoff._();
 
-  static Duration delayForFailure(int failureIndex) =>
-      const Duration(seconds: 3);
+  static const int _baseSeconds = 3;
+  static const int _maxSeconds = 60;
+
+  static Duration delayForFailure(int failureIndex) {
+    final shift = failureIndex.clamp(0, 5);
+    final seconds = _baseSeconds * (1 << shift);
+    return Duration(seconds: seconds > _maxSeconds ? _maxSeconds : seconds);
+  }
 }

@@ -106,6 +106,40 @@ class _WriteProposalCardState extends State<_WriteProposalCard> {
           ),
           const SizedBox(height: 6),
 
+          if (p.highRiskWarning != null) ...[
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0x22FF6E67),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: const Color(0x88FF6E67)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.warning_amber_rounded,
+                    size: 14,
+                    color: Color(0xFFFF6E67),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      p.highRiskWarning!,
+                      style: const TextStyle(
+                        color: Color(0xFFFF6E67),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
           Text(
             _buildSummaryLine(
               exists: p.preview.exists,

@@ -14,6 +14,7 @@ class AgentConversationManager {
     required int? lastPromptTokenCount,
     required Future<String?> Function(String prompt) summarize,
     required bool Function() isCurrent,
+    List<String> planSteps = const [],
     bool force = false,
     void Function()? onStart,
   }) async {
@@ -28,6 +29,7 @@ class AgentConversationManager {
     }
     const pinnedItems = 2;
     const fallbackItems = 80;
+    final fallbackTokenTarget = (budget.hardLimitTokens * 0.75).floor();
     final recentTokenBudget = (budget.contextWindowTokens * 0.2).round().clamp(
       2048,
       8000,
@@ -43,6 +45,10 @@ class AgentConversationManager {
         maxItems: fallbackItems,
         pinnedItemCount: pinnedItems,
       );
+      history.trimToTokenBudget(
+        maxTokens: fallbackTokenTarget,
+        pinnedItemCount: pinnedItems,
+      );
       return AgentCompactionOutcome.trimmed;
     }
     onStart?.call();
@@ -50,6 +56,7 @@ class AgentConversationManager {
       ConversationCompactor.buildPrompt(
         existingSummary: history.summaryContent ?? '',
         items: candidate,
+        planSteps: planSteps,
       ),
     );
     if (!isCurrent()) return AgentCompactionOutcome.obsolete;
@@ -64,6 +71,10 @@ class AgentConversationManager {
     }
     history.trimToMaxItems(
       maxItems: fallbackItems,
+      pinnedItemCount: pinnedItems,
+    );
+    history.trimToTokenBudget(
+      maxTokens: fallbackTokenTarget,
       pinnedItemCount: pinnedItems,
     );
     return AgentCompactionOutcome.trimmed;

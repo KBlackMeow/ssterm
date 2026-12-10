@@ -58,6 +58,8 @@ class AgentRunner {
     this.loadSkill,
     AgentExecutionBudget? budget,
     this.lastPromptTokenCount,
+    this.isConcurrentReadOnly,
+    this.maxReadOnlyConcurrency = 4,
     Future<void> Function(Duration)? delay,
     DateTime Function()? clock,
     this.log,
@@ -73,6 +75,8 @@ class AgentRunner {
   final Map<String, String> skills;
   final Future<String?> Function(String id)? loadSkill;
   final AgentExecutionBudget budget;
+  final bool Function(AgentToolCall call)? isConcurrentReadOnly;
+  final int maxReadOnlyConcurrency;
   final Future<void> Function(Duration) _delay;
   final DateTime Function() _clock;
   final _repeats = AgentRepeatGuard();
@@ -301,59 +305,82 @@ class AgentRunner {
   }
 
   /// The cursor and accumulated results survive any number of approval pauses.
-  /// No model request or compaction runs until the whole batch is finalized.
+  /// Contiguous read-only calls run concurrently (bounded by
+  /// [maxReadOnlyConcurrency]) when [isConcurrentReadOnly] is supplied, while
+  /// preserving exact provider order in recorded results. Mutating, stateful,
+  /// or approval-gated calls form strict sequential barriers.
   Future<void> _executeBatch() async {
     while (_state == AgentRunState.running && _nextCallIndex < _calls.length) {
-      final call = _calls[_nextCallIndex++];
-      if (call.name == 'bash') {
-        final stop = budget.consumeShellCall(_clock());
-        if (stop != null) {
-          _flushResults(missingReason: 'execution budget reached');
-          _stopForBudget(stop);
-          break;
+      final canParallelize =
+          isConcurrentReadOnly != null && maxReadOnlyConcurrency > 1;
+      if (canParallelize && _canRunConcurrently(_calls[_nextCallIndex])) {
+        final wave = <AgentToolCall>[];
+        while (_nextCallIndex < _calls.length &&
+            wave.length < maxReadOnlyConcurrency &&
+            _canRunConcurrently(_calls[_nextCallIndex])) {
+          final candidate = _calls[_nextCallIndex];
+          if (candidate.name == 'bash') {
+            final stop = budget.consumeShellCall(_clock());
+            if (stop != null) {
+              if (wave.isEmpty) {
+                _flushResults(missingReason: 'execution budget reached');
+                _stopForBudget(stop);
+              }
+              break;
+            }
+          }
+          _nextCallIndex++;
+          wave.add(candidate);
         }
+        if (wave.isEmpty) break;
+        if (wave.length > 1) {
+          await _executeConcurrentWave(wave);
+          continue;
+        }
+        // Single read-only call: fall through with already-consumed budget.
+        await _executeSingleCall(wave.single, shellBudgetAlreadyConsumed: true);
+        continue;
       }
+
+      final call = _calls[_nextCallIndex++];
+      await _executeSingleCall(call, shellBudgetAlreadyConsumed: false);
+    }
+    if (_state == AgentRunState.paused) return;
+    _flushResults();
+    if (_state == AgentRunState.running) {
+      _emit(const AgentStatusChanged('Feedback sent, AI thinking…'));
+    }
+  }
+
+  bool _canRunConcurrently(AgentToolCall call) {
+    if (call.name == 'use_skill' || call.name == 'update_plan') return false;
+    return isConcurrentReadOnly?.call(call) == true;
+  }
+
+  Future<void> _executeConcurrentWave(List<AgentToolCall> wave) async {
+    for (final call in wave) {
       _emit(AgentToolStarted(call));
-      if (isCancelled) break;
-      AgentToolExecution execution;
-      try {
-        toolCallCount++;
-        execution = switch (call.name) {
-          'use_skill' => await _active(_loadSkill(call)),
-          'update_plan' => _updatePlan(call),
-          _ => await _active(executeTool(call, this)),
-        };
-      } on _RunCancelled {
-        rethrow;
-      } catch (error) {
-        execution = AgentToolExecution.completed(
-          AgentToolResult(
-            toolCallId: call.id,
-            content: '[Tool failed] ${AgentStreamLogSanitizer.message(error)}',
-            isError: true,
-          ),
-        );
-      }
-      if (isCancelled) break;
-      if (execution.paused) {
-        _pending = call;
-        _state = AgentRunState.paused;
-        budget.pauseClock(_clock());
-        break;
-      }
+      if (isCancelled) return;
+      toolCallCount++;
+    }
+    final executions = await _active(
+      Future.wait<AgentToolExecution>([
+        for (final call in wave) _runToolSafe(call),
+      ]),
+    );
+    if (isCancelled) return;
+    for (var i = 0; i < wave.length; i++) {
+      final call = wave[i];
+      final execution = executions[i];
       final result = execution.result;
       if (result != null) {
         if (result.toolCallId != call.id) {
           throw StateError('Mismatched tool result id.');
         }
-        // The plan tool neither counts toward nor breaks a repeat streak.
-        final guarded = call.name == 'update_plan'
-            ? result
-            : _guardRepeat(call, result);
+        final guarded = _guardRepeat(call, result);
         _results.add(guarded);
         _emit(AgentToolCompleted(guarded));
       }
-      if (isCancelled) break;
       if (execution.stop) {
         _state = AgentRunState.stopped;
         break;
@@ -363,10 +390,83 @@ class AgentRunner {
         break;
       }
     }
-    if (_state == AgentRunState.paused) return;
-    _flushResults();
-    if (_state == AgentRunState.running) {
-      _emit(const AgentStatusChanged('Feedback sent, AI thinking…'));
+  }
+
+  Future<AgentToolExecution> _runToolSafe(AgentToolCall call) async {
+    try {
+      return await executeTool(call, this);
+    } on _RunCancelled {
+      rethrow;
+    } catch (error) {
+      return AgentToolExecution.completed(
+        AgentToolResult(
+          toolCallId: call.id,
+          content: '[Tool failed] ${AgentStreamLogSanitizer.message(error)}',
+          isError: true,
+        ),
+      );
+    }
+  }
+
+  Future<void> _executeSingleCall(
+    AgentToolCall call, {
+    required bool shellBudgetAlreadyConsumed,
+  }) async {
+    if (!shellBudgetAlreadyConsumed && call.name == 'bash') {
+      final stop = budget.consumeShellCall(_clock());
+      if (stop != null) {
+        _flushResults(missingReason: 'execution budget reached');
+        _stopForBudget(stop);
+        return;
+      }
+    }
+    _emit(AgentToolStarted(call));
+    if (isCancelled) return;
+    AgentToolExecution execution;
+    try {
+      toolCallCount++;
+      execution = switch (call.name) {
+        'use_skill' => await _active(_loadSkill(call)),
+        'update_plan' => _updatePlan(call),
+        _ => await _active(executeTool(call, this)),
+      };
+    } on _RunCancelled {
+      rethrow;
+    } catch (error) {
+      execution = AgentToolExecution.completed(
+        AgentToolResult(
+          toolCallId: call.id,
+          content: '[Tool failed] ${AgentStreamLogSanitizer.message(error)}',
+          isError: true,
+        ),
+      );
+    }
+    if (isCancelled) return;
+    if (execution.paused) {
+      _pending = call;
+      _state = AgentRunState.paused;
+      budget.pauseClock(_clock());
+      return;
+    }
+    final result = execution.result;
+    if (result != null) {
+      if (result.toolCallId != call.id) {
+        throw StateError('Mismatched tool result id.');
+      }
+      // The plan tool neither counts toward nor breaks a repeat streak.
+      final guarded = call.name == 'update_plan'
+          ? result
+          : _guardRepeat(call, result);
+      _results.add(guarded);
+      _emit(AgentToolCompleted(guarded));
+    }
+    if (isCancelled) return;
+    if (execution.stop) {
+      _state = AgentRunState.stopped;
+      return;
+    }
+    if (_repeatLimitReached) {
+      _stopForRepeat();
     }
   }
 
@@ -494,11 +594,15 @@ class AgentRunner {
   }
 
   Future<void> _compact({bool force = false}) async {
+    final planSteps = [
+      for (final step in plan) '[${step.status}] ${step.step}',
+    ];
     final outcome = await _active(
       const AgentConversationManager().compactIfNeeded(
         history: history,
         budget: contextBudget,
         lastPromptTokenCount: lastPromptTokenCount,
+        planSteps: planSteps,
         force: force,
         isCurrent: () => !isCancelled,
         onStart: () => _emit(const AgentStatusChanged('Compressing context…')),
@@ -559,15 +663,30 @@ class AgentRunner {
             message.contains('rate limit') ||
             message.contains('too many requests') ||
             message.contains('resource_exhausted');
+        final serverError =
+            error is LlmHttpException &&
+                const {500, 502, 503, 504, 529}.contains(error.statusCode) ||
+            RegExp(
+              r'\bhttp\s*(?:500|502|503|504|529)\b',
+            ).hasMatch(message) ||
+            message.contains('overloaded') ||
+            message.contains('service unavailable') ||
+            message.contains('bad gateway') ||
+            message.contains('gateway timeout');
         final transient =
             error is HttpException ||
             error is SocketException ||
+            error is TimeoutException ||
             message.contains('handshakeexception') ||
             message.contains('tlsexception') ||
-            message.contains('connection closed');
+            message.contains('connection closed') ||
+            message.contains('timed out');
+        final retryAfter = error is LlmHttpException ? error.retryAfter : null;
         final delay = AgentStreamRetryPolicy.delayAfterAttempt(
           attempt,
           isRateLimited: rateLimited,
+          isServerError: serverError,
+          retryAfter: retryAfter,
         );
         if (!AgentStreamRetryPolicy.canRetry(
               attempt: attempt,
@@ -577,6 +696,8 @@ class AgentRunner {
               isActive: !isCancelled,
               isTransient: transient,
               isRateLimited: rateLimited,
+              isServerError: serverError,
+              retryAfter: retryAfter,
             ) ||
             delay == null) {
           rethrow;
@@ -586,14 +707,23 @@ class AgentRunner {
           'stream_retry attempt=$attempt/$maxAttempts backoff_ms=${delay.inMilliseconds} '
           'msg=${AgentStreamLogSanitizer.message(error)}',
         );
+        final waitSeconds = (delay.inMilliseconds / 1000).ceil().clamp(1, 60);
         if (rateLimited) {
           _emit(
-            const AgentStatusChanged('Rate limited. Retrying in 3 seconds…'),
+            AgentStatusChanged(
+              'Rate limited. Retrying in ${waitSeconds}s…',
+            ),
+          );
+        } else if (serverError) {
+          _emit(
+            AgentStatusChanged(
+              'Provider temporarily unavailable. Retrying in ${waitSeconds}s…',
+            ),
           );
         }
         await _active(_delay(delay));
-        if (rateLimited) {
-          _emit(const AgentStatusChanged('Retrying after rate limit…'));
+        if (rateLimited || serverError) {
+          _emit(const AgentStatusChanged('Retrying request…'));
         }
       }
     }

@@ -10,6 +10,17 @@ part of 'llm_service.dart';
 // shape (OpenAI-compatible vs Anthropic vs Google Gemini).
 // ───────────────────────────────────────────────────────────────────────────
 
+HttpClient _createTimeoutHttpClient() {
+  final client = HttpClient();
+  try {
+    client.connectionTimeout = LlmService.httpConnectionTimeout;
+    client.idleTimeout = LlmService.streamChunkTimeout;
+  } on UnimplementedError {
+    // Ignore on minimal test HttpClient doubles injected via HttpOverrides.
+  }
+  return client;
+}
+
 LlmStreamEvent? _usageDiagnostics(ProviderTokenUsage usage) {
   if (usage.isEmpty) return null;
   return LlmStreamEvent.diagnostics(
@@ -38,7 +49,7 @@ Future<LlmResponse> _callOpenAiCompatible(
       ? baseUrl
       : '${baseUrl.replaceAll(RegExp(r'/+$'), '')}/chat/completions';
 
-  final client = HttpClient();
+  final client = _createTimeoutHttpClient();
   try {
     Future<({int status, String body})> send(bool withJsonMode) async {
       final body = {
@@ -148,7 +159,9 @@ Future<LlmResponse> _callAnthropic(
   final baseUrl = provider.baseUrl ?? 'https://api.anthropic.com';
   final url = '${baseUrl.replaceAll(RegExp(r'/+$'), '')}/v1/messages';
 
-  final apiMessages = AgentProviderTools.anthropicMessages(messages);
+  final apiMessages = _applyAnthropicHistoryCacheBreakpoints(
+    AgentProviderTools.anthropicMessages(messages),
+  );
   // Anthropic has no response_format parameter; the native JSON technique is
   // an assistant prefill that the model must continue into an object.
   if (jsonMode) {
@@ -160,7 +173,10 @@ Future<LlmResponse> _callAnthropic(
     'system': _anthropicSystemBlock(systemPrompt),
     'messages': apiMessages,
     'max_tokens': maxOutputTokens ?? provider.maxOutputTokensFor(model),
-    if (tools.isNotEmpty) 'tools': AgentProviderTools.anthropicTools(tools),
+    if (tools.isNotEmpty)
+      'tools': _applyAnthropicToolCacheBreakpoint(
+        AgentProviderTools.anthropicTools(tools),
+      ),
     if (tools.isNotEmpty) 'tool_choice': {'type': 'auto'},
   };
   final thinkingBudget = switch (reasoningLevel) {
@@ -178,7 +194,7 @@ Future<LlmResponse> _callAnthropic(
     body['thinking'] = {'type': 'enabled', 'budget_tokens': thinkingBudget};
   }
 
-  final client = HttpClient();
+  final client = _createTimeoutHttpClient();
   try {
     final request = await client.postUrl(Uri.parse(url));
     _applyGatewayHeaders(request, client, url);
@@ -231,7 +247,7 @@ Future<LlmResponse> _callGemini(
   final baseUrl =
       provider.baseUrl ?? 'https://generativelanguage.googleapis.com/v1beta';
   final url =
-      '${baseUrl.replaceAll(RegExp(r'/+$'), '')}/models/$model:generateContent?key=$apiKey';
+      '${baseUrl.replaceAll(RegExp(r'/+$'), '')}/models/$model:generateContent';
 
   final contents = AgentProviderTools.geminiContents(messages);
 
@@ -250,11 +266,12 @@ Future<LlmResponse> _callGemini(
     if (tools.isNotEmpty) 'tools': AgentProviderTools.geminiTools(tools),
   };
 
-  final client = HttpClient();
+  final client = _createTimeoutHttpClient();
   try {
     final request = await client.postUrl(Uri.parse(url));
     _applyGatewayHeaders(request, client, url);
     request.headers.set('Content-Type', 'application/json; charset=utf-8');
+    request.headers.set('x-goog-api-key', apiKey);
     request.add(utf8.encode(jsonEncode(body)));
     final response = await request.close();
     final responseBody = await response.transform(utf8.decoder).join();
@@ -298,6 +315,88 @@ String _extractError(String responseBody) {
         ? responseBody.substring(0, 200)
         : responseBody;
   }
+}
+
+Duration? _parseRetryAfter(HttpHeaders headers) {
+  final raw = headers.value(HttpHeaders.retryAfterHeader)?.trim();
+  if (raw == null || raw.isEmpty) return null;
+  final seconds = int.tryParse(raw);
+  if (seconds != null && seconds > 0) {
+    return Duration(seconds: seconds);
+  }
+  try {
+    final when = HttpDate.parse(raw);
+    final diff = when.difference(DateTime.now().toUtc());
+    return diff > Duration.zero ? diff : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Marks the final Anthropic tool schema with an ephemeral cache breakpoint so
+/// stable tool definitions are cached alongside the system prompt.
+List<Map<String, Object?>> _applyAnthropicToolCacheBreakpoint(
+  List<Map<String, Object?>> tools,
+) {
+  if (tools.isEmpty) return tools;
+  return [
+    ...tools.take(tools.length - 1),
+    {
+      ...tools.last,
+      'cache_control': const {'type': 'ephemeral'},
+    },
+  ];
+}
+
+/// Adds up to two ephemeral cache breakpoints on recent user-turn boundaries in
+/// Anthropic conversation history (keeping total breakpoints <= 4 with system
+/// and tools).
+List<Map<String, Object?>> _applyAnthropicHistoryCacheBreakpoints(
+  List<Map<String, Object?>> messages,
+) {
+  if (messages.isEmpty) return messages;
+  final userIndices = <int>[
+    for (var i = 0; i < messages.length; i++)
+      if (messages[i]['role'] == 'user') i,
+  ];
+  if (userIndices.isEmpty) return messages;
+  final targets = <int>{userIndices.last};
+  if (userIndices.length >= 3) {
+    targets.add(userIndices[userIndices.length - 2]);
+  }
+  final out = <Map<String, Object?>>[];
+  for (var i = 0; i < messages.length; i++) {
+    final msg = messages[i];
+    if (!targets.contains(i)) {
+      out.add(msg);
+      continue;
+    }
+    final content = msg['content'];
+    if (content is String) {
+      out.add({
+        ...msg,
+        'content': [
+          {
+            'type': 'text',
+            'text': content,
+            'cache_control': const {'type': 'ephemeral'},
+          },
+        ],
+      });
+    } else if (content is List && content.isNotEmpty) {
+      final blocks = content
+          .map((b) => b is Map ? Map<String, Object?>.from(b) : b)
+          .toList();
+      final last = blocks.last;
+      if (last is Map<String, Object?>) {
+        last['cache_control'] = const {'type': 'ephemeral'};
+      }
+      out.add({...msg, 'content': blocks});
+    } else {
+      out.add(msg);
+    }
+  }
+  return out;
 }
 
 // ── Streaming providers ────────────────────────────────────────────────
@@ -503,7 +602,11 @@ Stream<LlmStreamEvent> _streamOpenAi(
   }
   if (response.statusCode != 200) {
     final errorBody = await response.transform(utf8.decoder).join();
-    throw LlmHttpException(response.statusCode, _extractError(errorBody));
+    throw LlmHttpException(
+      response.statusCode,
+      _extractError(errorBody),
+      retryAfter: _parseRetryAfter(response.headers),
+    );
   }
 
   final accumulator = OpenAiStreamAccumulator();
@@ -551,7 +654,9 @@ Stream<LlmStreamEvent> _streamAnthropic(
   final baseUrl = provider.baseUrl ?? 'https://api.anthropic.com';
   final url = '${baseUrl.replaceAll(RegExp(r'/+$'), '')}/v1/messages';
 
-  final apiMessages = AgentProviderTools.anthropicMessages(messages);
+  final apiMessages = _applyAnthropicHistoryCacheBreakpoints(
+    AgentProviderTools.anthropicMessages(messages),
+  );
   // Anthropic has no response_format parameter; the native JSON technique is
   // an assistant prefill that the model must continue into an object.
   if (jsonMode) {
@@ -564,7 +669,10 @@ Stream<LlmStreamEvent> _streamAnthropic(
     'messages': apiMessages,
     'max_tokens': maxOutputTokens ?? provider.maxOutputTokensFor(model),
     'stream': true,
-    if (tools.isNotEmpty) 'tools': AgentProviderTools.anthropicTools(tools),
+    if (tools.isNotEmpty)
+      'tools': _applyAnthropicToolCacheBreakpoint(
+        AgentProviderTools.anthropicTools(tools),
+      ),
     if (tools.isNotEmpty) 'tool_choice': {'type': 'auto'},
   };
   // Extended thinking is only supported on Claude Sonnet 3.7+ and the v4+
@@ -594,7 +702,11 @@ Stream<LlmStreamEvent> _streamAnthropic(
 
   if (response.statusCode != 200) {
     final errorBody = await response.transform(utf8.decoder).join();
-    throw LlmHttpException(response.statusCode, _extractError(errorBody));
+    throw LlmHttpException(
+      response.statusCode,
+      _extractError(errorBody),
+      retryAfter: _parseRetryAfter(response.headers),
+    );
   }
 
   // The prefill is not echoed back, so the first text delta re-attaches it.
@@ -722,7 +834,7 @@ Stream<LlmStreamEvent> _streamGemini(
   // JSON array (not Server-Sent Events), so the `data: ` prefix parsing below
   // silently yields nothing and the user sees an eternal spinner.
   final url =
-      '${baseUrl.replaceAll(RegExp(r'/+$'), '')}/models/$model:streamGenerateContent?alt=sse&key=$apiKey';
+      '${baseUrl.replaceAll(RegExp(r'/+$'), '')}/models/$model:streamGenerateContent?alt=sse';
 
   final contents = AgentProviderTools.geminiContents(messages);
 
@@ -745,14 +857,20 @@ Stream<LlmStreamEvent> _streamGemini(
 
   _applyGatewayHeaders(request, client, url);
   request.headers.set('Content-Type', 'application/json; charset=utf-8');
+  request.headers.set('x-goog-api-key', apiKey);
   request.add(utf8.encode(jsonEncode(body)));
   final response = await request.close();
 
   if (response.statusCode != 200) {
     final errorBody = await response.transform(utf8.decoder).join();
-    throw LlmHttpException(response.statusCode, _extractError(errorBody));
+    throw LlmHttpException(
+      response.statusCode,
+      _extractError(errorBody),
+      retryAfter: _parseRetryAfter(response.headers),
+    );
   }
 
+  var streamToolCallIndex = 0;
   await for (final line
       in response.transform(utf8.decoder).transform(const LineSplitter())) {
     if (!line.startsWith('data: ')) continue;
@@ -775,8 +893,9 @@ Stream<LlmStreamEvent> _streamGemini(
       for (final part in parts) {
         final function = part['functionCall'];
         if (function is Map) {
+          streamToolCallIndex++;
           final call = AgentToolCall.fromRaw(
-            id: 'call_gemini_stream',
+            id: 'call_gemini_stream_$streamToolCallIndex',
             name: function['name'] as String? ?? '',
             arguments: function['args'],
             thoughtSignature: part['thoughtSignature'] as String?,
@@ -877,7 +996,7 @@ Future<LlmResponse> _callOllama(
     },
   };
 
-  final client = HttpClient();
+  final client = _createTimeoutHttpClient();
   try {
     final request = await client.postUrl(Uri.parse(url));
     _applyGatewayHeaders(request, client, url);
@@ -951,7 +1070,11 @@ Stream<LlmStreamEvent> _streamOllama(
 
   if (response.statusCode != 200) {
     final errorBody = await response.transform(utf8.decoder).join();
-    throw LlmHttpException(response.statusCode, _extractError(errorBody));
+    throw LlmHttpException(
+      response.statusCode,
+      _extractError(errorBody),
+      retryAfter: _parseRetryAfter(response.headers),
+    );
   }
 
   // NDJSON: one JSON object per line, no `data:` prefix, no `[DONE]`

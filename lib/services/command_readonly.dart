@@ -11,10 +11,13 @@
 /// being wrong in the other costs a changed production file.
 library;
 
+import 'sensitive_path_policy.dart';
+
 class CommandReadOnly {
   const CommandReadOnly._();
 
   static bool isReadOnly(String command) {
+    if (!SensitivePathPolicy.assessCommand(command).isAllowed) return false;
     final segments = _segments(command);
     if (segments == null || segments.isEmpty) return false;
     return segments.every(_segmentIsReadOnly);
@@ -241,9 +244,9 @@ class CommandReadOnly {
       'od',
       'hexdump',
       'strings',
-      'jq',
     ])
       n: _any,
+    'jq': _jqReadOnly,
     'rg': (a) => _noFlags(a, {'--pre', '--pre-glob'}),
     'sort': (a) => !a.any(
       (x) =>
@@ -339,17 +342,80 @@ class CommandReadOnly {
         !rest.skip(1).any((x) => x.startsWith('-'));
   }
 
+  static bool _jqReadOnly(List<String> a) {
+    for (final arg in a) {
+      if (arg == '-f' ||
+          arg == '--from-file' ||
+          arg == '-L' ||
+          arg == '--library-path' ||
+          arg == '--rawfile' ||
+          arg == '--slurpfile' ||
+          arg.startsWith('--from-file=') ||
+          arg.startsWith('--library-path=') ||
+          arg.startsWith('--rawfile=') ||
+          arg.startsWith('--slurpfile=')) {
+        return false;
+      }
+      if (RegExp(r'\benv\b|\$ENV\b').hasMatch(arg)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   static bool _awkReadOnly(List<String> a) {
+    for (final arg in a) {
+      if (arg == '-f' ||
+          arg == '-i' ||
+          arg == '-l' ||
+          arg == '-E' ||
+          arg.startsWith('--source') ||
+          arg.startsWith('--file') ||
+          arg.startsWith('--include') ||
+          arg.startsWith('--load') ||
+          arg.startsWith('--exec') ||
+          RegExp(r'^-[A-Za-z]*[filE]').hasMatch(arg)) {
+        return false;
+      }
+    }
     final p = _positionals(a);
     if (p.isEmpty) return false;
     final script = p.first;
-    return !RegExp(r'system|getline|close|ENVIRON|[>|]').hasMatch(script) &&
-        !a.any((x) => x == '-f' || x.startsWith('--source') || x == '-i');
+    return !RegExp(
+      r'system|getline|close|ENVIRON|@load|@include|[>|]',
+      caseSensitive: false,
+    ).hasMatch(script);
   }
 
   static bool _gitReadOnly(List<String> a) {
-    final p = _positionals(a);
-    if (p.isEmpty) return false;
+    // Reject dangerous git global flags (such as `-c=core.fsmonitor=...`,
+    // `--config-env=...`, `--git-dir=...`, `--ext-diff`) before finding the
+    // subcommand. Only safe global flags are allowed before the subcommand.
+    var i = 0;
+    while (i < a.length) {
+      final tok = a[i];
+      if (!tok.startsWith('-')) break;
+      if (tok == '-C') {
+        if (i + 1 >= a.length) return false;
+        i += 2;
+        continue;
+      }
+      if (tok == '--no-pager' ||
+          tok == '-P' ||
+          tok == '--no-optional-locks' ||
+          tok == '--literal-pathspecs' ||
+          tok == '--no-replace-objects' ||
+          tok == '--bare') {
+        i++;
+        continue;
+      }
+      // Reject `-c`, `-c=...`, `--config-env`, `--git-dir`, `--work-tree`,
+      // `--exec-path`, `--namespace`, and any unknown global option.
+      return false;
+    }
+    if (i >= a.length) return false;
+    final subcommand = a[i];
+    final rest = a.sublist(i + 1);
     const ok = {
       'status',
       'log',
@@ -365,11 +431,26 @@ class CommandReadOnly {
       'remote',
       'config',
     };
-    if (!ok.contains(p.first)) return false;
-    if (a.any((x) => x.startsWith('--output') || x == '-o')) return false;
-    if (p.first == 'remote') return p.length == 1 || p[1] == '-v';
-    if (p.first == 'config') {
-      return a.contains('--get') || a.contains('--list') || a.contains('-l');
+    if (!ok.contains(subcommand)) return false;
+    if (rest.any(
+      (x) =>
+          x.startsWith('--output') ||
+          x == '-o' ||
+          x == '--ext-diff' ||
+          x == '--textconv' ||
+          x.startsWith('--upload-pack') ||
+          x.startsWith('--receive-pack'),
+    )) {
+      return false;
+    }
+    if (subcommand == 'remote') {
+      final p = _positionals(rest);
+      return p.isEmpty && (rest.isEmpty || (rest.length == 1 && rest.first == '-v'));
+    }
+    if (subcommand == 'config') {
+      return rest.contains('--get') ||
+          rest.contains('--list') ||
+          rest.contains('-l');
     }
     return true;
   }

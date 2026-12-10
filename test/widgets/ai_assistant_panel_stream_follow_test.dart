@@ -1118,6 +1118,17 @@ class _MemoryFileSystemAdapter implements FileSystemAdapter {
   }
 
   @override
+  Future<T> withSequentialReader<T>(
+    String path,
+    Future<T> Function(
+      Future<AgentFileChunk> Function(int offset, int maxBytes) read,
+    )
+    action,
+  ) => action(
+    (offset, maxBytes) => readRange(path, offset: offset, maxBytes: maxBytes),
+  );
+
+  @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('FileSystemAdapter.${invocation.memberName}');
 }
