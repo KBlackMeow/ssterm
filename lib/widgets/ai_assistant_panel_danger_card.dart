@@ -179,58 +179,87 @@ class _DangerProposalCardState extends State<_DangerProposalCard> {
                 ),
               ),
               const SizedBox(height: 6),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () => setState(() => _rejectFormOpen = false),
-                    child: Text('Cancel', style: TextStyle(color: dim)),
-                  ),
-                  const SizedBox(width: 8),
-                  ElevatedButton(
-                    onPressed: () {
-                      final note = _reasonController.text.trim();
-                      widget.onReject(reason: note.isEmpty ? null : note);
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFFF6E67),
-                      foregroundColor: Colors.white,
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    TextButton(
+                      onPressed: () => setState(() => _rejectFormOpen = false),
+                      style: TextButton.styleFrom(
+                        foregroundColor: dim,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text('Cancel'),
                     ),
-                    child: const Text('Send & Reject'),
-                  ),
-                ],
+                    ElevatedButton(
+                      onPressed: () {
+                        final note = _reasonController.text.trim();
+                        widget.onReject(reason: note.isEmpty ? null : note);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFFF6E67),
+                        foregroundColor: Colors.white,
+                      ),
+                      child: const Text('Send & Reject'),
+                    ),
+                  ],
+                ),
               ),
             ] else
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () => setState(() => _rejectFormOpen = true),
-                    style: TextButton.styleFrom(foregroundColor: dim),
-                    child: const Text('Reject with note'),
-                  ),
-                  const SizedBox(width: 4),
-                  TextButton(
-                    onPressed: () => widget.onReject(),
-                    style: TextButton.styleFrom(
-                      foregroundColor: const Color(0xFFFF6E67),
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    TextButton(
+                      onPressed: () => setState(() => _rejectFormOpen = true),
+                      style: TextButton.styleFrom(
+                        foregroundColor: dim,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text('Reject with note'),
                     ),
-                    child: const Text('Reject'),
-                  ),
-                  const SizedBox(width: 8),
-                  ElevatedButton(
-                    onPressed: widget.onApprove,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: (isDanger || isWarning)
-                          ? const Color(0xFFE5C07B)
-                          : const Color(0xFF2E7D32),
-                      foregroundColor: (isDanger || isWarning)
-                          ? Colors.black
-                          : Colors.white,
+                    TextButton(
+                      onPressed: () => widget.onReject(),
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xFFFF6E67),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text('Reject'),
                     ),
-                    child: Text(isDanger ? 'Run anyway' : 'Run'),
-                  ),
-                ],
+                    ElevatedButton(
+                      onPressed: widget.onApprove,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: (isDanger || isWarning)
+                            ? const Color(0xFFE5C07B)
+                            : const Color(0xFF2E7D32),
+                        foregroundColor: (isDanger || isWarning)
+                            ? Colors.black
+                            : Colors.white,
+                      ),
+                      child: Text(isDanger ? 'Run anyway' : 'Run'),
+                    ),
+                  ],
+                ),
               ),
           ],
         ],
