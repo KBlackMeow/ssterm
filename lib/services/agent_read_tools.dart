@@ -53,9 +53,12 @@ class AgentReadTools {
       switch (name) {
         case 'read_output':
           final id = arguments['id'];
-          final offset = arguments['offset'];
-          if (id is! String || offset is! int) {
-            throw ArgumentError('id and offset are required');
+          final offset = _optionalInt(arguments, 'offset') ?? 0;
+          if (id is! String) {
+            throw ArgumentError('id is required');
+          }
+          if (offset < 0) {
+            throw ArgumentError('offset must be >= 0');
           }
           final page = await outputStore.readPage(
             id,
@@ -77,8 +80,8 @@ class AgentReadTools {
             await outputStore.search(
               id,
               pattern: pattern,
-              ignoreCase: arguments['ignore_case'] == true,
-              regex: arguments['regex'] == true,
+              ignoreCase: _optionalBool(arguments, 'ignore_case'),
+              regex: _optionalBool(arguments, 'regex'),
             ),
           );
         case 'read_file':
@@ -89,13 +92,19 @@ class AgentReadTools {
           }
           final denied = await _checkSensitiveRead(name, path, adapter);
           if (denied != null) return denied;
-          final startLine = arguments['start_line'];
-          final endLine = arguments['end_line'];
-          if (startLine != null || endLine != null) {
-            if (startLine is! int || startLine < 1) {
+          final rawStartLine = arguments['start_line'];
+          final rawEndLine = arguments['end_line'];
+          if (rawStartLine != null || rawEndLine != null) {
+            final startLine = rawStartLine == null
+                ? 1
+                : _optionalInt(arguments, 'start_line');
+            if (startLine == null || startLine < 1) {
               throw ArgumentError('start_line must be an integer >= 1');
             }
-            if (endLine != null && (endLine is! int || endLine < startLine)) {
+            final endLine = rawEndLine == null
+                ? null
+                : _optionalInt(arguments, 'end_line');
+            if (rawEndLine != null && (endLine == null || endLine < startLine)) {
               throw ArgumentError('end_line must be an integer >= start_line');
             }
             return AgentReadResult(
@@ -103,14 +112,15 @@ class AgentReadTools {
                 adapter,
                 path,
                 startLine: startLine,
-                endLine: endLine as int?,
+                endLine: endLine,
                 byteCap: _maxBytes(arguments, cap: maxReadBytes),
               ),
             );
           }
-          final offset = arguments['offset'];
-          if (offset is! int) {
-            throw ArgumentError('offset or start_line is required');
+          final rawOffset = arguments['offset'];
+          final offset = rawOffset == null ? 0 : _optionalInt(arguments, 'offset');
+          if (offset == null || offset < 0) {
+            throw ArgumentError('offset must be a non-negative integer');
           }
           final chunk = await adapter.readRange(
             path,
@@ -142,11 +152,9 @@ class AgentReadTools {
               adapter: adapter,
               path: path,
               pattern: pattern,
-              ignoreCase: arguments['ignore_case'] == true,
-              regex: arguments['regex'] == true,
-              startOffset: arguments['offset'] is int
-                  ? arguments['offset'] as int
-                  : 0,
+              ignoreCase: _optionalBool(arguments, 'ignore_case'),
+              regex: _optionalBool(arguments, 'regex'),
+              startOffset: _optionalInt(arguments, 'offset') ?? 0,
             ),
           );
         case 'list_dir':
@@ -161,10 +169,8 @@ class AgentReadTools {
             await AgentWorkspaceSearch.listDir(
               adapter: adapter,
               path: path,
-              maxEntries: arguments['max_entries'] is int
-                  ? arguments['max_entries'] as int
-                  : 200,
-              includeHidden: arguments['include_hidden'] == true,
+              maxEntries: _optionalInt(arguments, 'max_entries') ?? 200,
+              includeHidden: _optionalBool(arguments, 'include_hidden'),
             ),
           );
         case 'glob_files':
@@ -183,9 +189,7 @@ class AgentReadTools {
               adapter: adapter,
               pattern: pattern,
               path: path,
-              maxResults: arguments['max_results'] is int
-                  ? arguments['max_results'] as int
-                  : 200,
+              maxResults: _optionalInt(arguments, 'max_results') ?? 200,
               remoteExec: remoteExec,
             ),
           );
@@ -206,11 +210,9 @@ class AgentReadTools {
               pattern: pattern,
               path: path,
               glob: arguments['glob'] as String?,
-              ignoreCase: arguments['ignore_case'] == true,
-              regex: arguments['regex'] == true,
-              maxMatches: arguments['max_matches'] is int
-                  ? arguments['max_matches'] as int
-                  : 50,
+              ignoreCase: _optionalBool(arguments, 'ignore_case'),
+              regex: _optionalBool(arguments, 'regex'),
+              maxMatches: _optionalInt(arguments, 'max_matches') ?? 50,
               remoteExec: remoteExec,
             ),
           );
@@ -373,13 +375,33 @@ class AgentReadTools {
   }
 
   int _maxBytes(Map<String, Object?> arguments, {required int cap}) {
-    final value = arguments['max_bytes'];
     final effectiveCap = cap.clamp(4, 32768);
     final defaultBytes = effectiveCap >= 16384 ? 16384 : 4096;
-    final requested = value is int ? value : defaultBytes;
-    if (requested < 4 || requested > effectiveCap) {
-      throw ArgumentError('max_bytes must be between 4 and $effectiveCap');
+    final raw = arguments['max_bytes'];
+    if (raw == null) return defaultBytes;
+    final requested = _optionalInt(arguments, 'max_bytes');
+    if (requested == null || requested < 1) {
+      throw ArgumentError('max_bytes must be a positive integer');
     }
-    return requested;
+    return requested.clamp(4, effectiveCap);
+  }
+
+  static int? _optionalInt(Map<String, Object?> arguments, String key) {
+    final value = arguments[key];
+    if (value is int) return value;
+    if (value is double &&
+        value.isFinite &&
+        value == value.truncateToDouble()) {
+      return value.toInt();
+    }
+    if (value is String) return int.tryParse(value.trim());
+    return null;
+  }
+
+  static bool _optionalBool(Map<String, Object?> arguments, String key) {
+    final value = arguments[key];
+    if (value is bool) return value;
+    if (value is String) return value.trim().toLowerCase() == 'true';
+    return false;
   }
 }

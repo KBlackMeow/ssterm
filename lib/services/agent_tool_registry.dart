@@ -38,23 +38,35 @@ class AgentToolRegistry {
     );
   }
 
-  /// Converts a provider-visible MCP function call back to the canonical
-  /// bridge shape already understood by the agent executor.
+  /// Converts a provider-visible function call to the canonical runtime shape
+  /// understood by the executor:
+  /// - wraps MCP tools into the `mcp` bridge call while normalizing params,
+  /// - normalizes built-in tool arguments (stripping optional nulls, coercing
+  ///   safe scalar mismatches, and filling schema-declared defaults).
   AgentToolCall normalizeToolCall(AgentToolCall call) {
     final mcpTool = _mcpToolsByNativeName[call.name];
-    if (mcpTool == null) return call;
-    return AgentToolCall.fromRaw(
-      id: call.id,
-      name: 'mcp',
-      providerName: call.providerName ?? call.name,
-      thoughtSignature: call.thoughtSignature,
-      providerArguments: call.providerArguments ?? call.arguments,
-      arguments: {
-        'server': mcpTool.serverId,
-        'tool': mcpTool.name,
-        'params': call.arguments,
-      },
-    )!;
+    if (mcpTool != null) {
+      final definition = byName(call.name);
+      final normalizedParams = definition == null
+          ? call.arguments
+          : definition.normalizeArguments(call.arguments);
+      return AgentToolCall.fromRaw(
+        id: call.id,
+        name: 'mcp',
+        providerName: call.providerName ?? call.name,
+        thoughtSignature: call.thoughtSignature,
+        providerArguments: call.providerArguments ?? call.arguments,
+        arguments: {
+          'server': mcpTool.serverId,
+          'tool': mcpTool.name,
+          'params': normalizedParams,
+        },
+      )!;
+    }
+    final definition = byName(call.name);
+    if (definition == null) return call;
+    final normalized = definition.normalizeArguments(call.arguments);
+    return call.withNormalizedArguments(normalized);
   }
 
   factory AgentToolRegistry.build({
@@ -136,13 +148,23 @@ class AgentToolRegistry {
         description:
             'Read a bounded slice of a text file in the active local or SSH '
             'workspace, either by 1-based line range (start_line/end_line) or '
-            'by byte offset.',
+            'by byte offset. Defaults to reading from the beginning (offset=0) '
+            'when neither offset nor start_line is supplied.',
         parameters: {
           'path': AgentToolParameter.string(required: true),
-          'offset': AgentToolParameter.integer(),
-          'start_line': AgentToolParameter.integer(),
-          'end_line': AgentToolParameter.integer(),
-          'max_bytes': AgentToolParameter.integer(),
+          'offset': AgentToolParameter.integer(
+            description: '0-based byte offset to start reading (default 0).',
+          ),
+          'start_line': AgentToolParameter.integer(
+            description: '1-based starting line number for line-range reading.',
+          ),
+          'end_line': AgentToolParameter.integer(
+            description:
+                '1-based inclusive ending line number (defaults start_line to 1 if omitted).',
+          ),
+          'max_bytes': AgentToolParameter.integer(
+            description: 'Maximum bytes to return for this slice.',
+          ),
         },
       ),
       const AgentToolDefinition(
@@ -154,9 +176,9 @@ class AgentToolRegistry {
         parameters: {
           'path': AgentToolParameter.string(required: true),
           'pattern': AgentToolParameter.string(required: true),
-          'ignore_case': AgentToolParameter.boolean(),
-          'regex': AgentToolParameter.boolean(),
-          'offset': AgentToolParameter.integer(),
+          'ignore_case': AgentToolParameter.boolean(defaultValue: false),
+          'regex': AgentToolParameter.boolean(defaultValue: false),
+          'offset': AgentToolParameter.integer(defaultValue: 0),
         },
       ),
       const AgentToolDefinition(
@@ -179,8 +201,8 @@ class AgentToolRegistry {
         parameters: {
           'id': AgentToolParameter.string(required: true),
           'pattern': AgentToolParameter.string(required: true),
-          'ignore_case': AgentToolParameter.boolean(),
-          'regex': AgentToolParameter.boolean(),
+          'ignore_case': AgentToolParameter.boolean(defaultValue: false),
+          'regex': AgentToolParameter.boolean(defaultValue: false),
         },
       ),
       const AgentToolDefinition(
@@ -190,8 +212,8 @@ class AgentToolRegistry {
             'local or SSH workspace.',
         parameters: {
           'path': AgentToolParameter.string(required: true),
-          'max_entries': AgentToolParameter.integer(),
-          'include_hidden': AgentToolParameter.boolean(),
+          'max_entries': AgentToolParameter.integer(defaultValue: 200),
+          'include_hidden': AgentToolParameter.boolean(defaultValue: false),
         },
       ),
       const AgentToolDefinition(
@@ -202,7 +224,7 @@ class AgentToolRegistry {
         parameters: {
           'pattern': AgentToolParameter.string(required: true),
           'path': AgentToolParameter.string(),
-          'max_results': AgentToolParameter.integer(),
+          'max_results': AgentToolParameter.integer(defaultValue: 200),
         },
       ),
       const AgentToolDefinition(
@@ -214,9 +236,9 @@ class AgentToolRegistry {
           'pattern': AgentToolParameter.string(required: true),
           'path': AgentToolParameter.string(),
           'glob': AgentToolParameter.string(),
-          'ignore_case': AgentToolParameter.boolean(),
-          'regex': AgentToolParameter.boolean(),
-          'max_matches': AgentToolParameter.integer(),
+          'ignore_case': AgentToolParameter.boolean(defaultValue: false),
+          'regex': AgentToolParameter.boolean(defaultValue: false),
+          'max_matches': AgentToolParameter.integer(defaultValue: 50),
         },
       ),
     ];
@@ -247,7 +269,7 @@ class AgentToolRegistry {
             'path': AgentToolParameter.string(required: true),
             'old_string': AgentToolParameter.string(required: true),
             'new_string': AgentToolParameter.string(required: true),
-            'replace_all': AgentToolParameter.boolean(),
+            'replace_all': AgentToolParameter.boolean(defaultValue: false),
           },
         ),
       ]);

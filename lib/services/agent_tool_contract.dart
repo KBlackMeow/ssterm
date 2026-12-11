@@ -9,6 +9,7 @@ class AgentToolParameter {
   final String type;
   final String? description;
   final bool required;
+  final Object? defaultValue;
   final Map<String, Object>? items;
   final List<String>? enumValues;
 
@@ -16,42 +17,79 @@ class AgentToolParameter {
     required this.type,
     required this.required,
     this.description,
+    this.defaultValue,
     this.items,
     this.enumValues,
   });
 
-  const AgentToolParameter.string({bool required = false, String? description})
-    : this._(type: 'string', required: required, description: description);
+  const AgentToolParameter.string({
+    bool required = false,
+    String? description,
+    String? defaultValue,
+  }) : this._(
+         type: 'string',
+         required: required,
+         description: description,
+         defaultValue: defaultValue,
+       );
 
   const AgentToolParameter.stringEnum({
     bool required = false,
     String? description,
     required List<String> values,
+    String? defaultValue,
   }) : this._(
          type: 'string',
          required: required,
          description: description,
          enumValues: values,
+         defaultValue: defaultValue,
        );
 
-  const AgentToolParameter.boolean({bool required = false, String? description})
-    : this._(type: 'boolean', required: required, description: description);
+  const AgentToolParameter.boolean({
+    bool required = false,
+    String? description,
+    bool? defaultValue,
+  }) : this._(
+         type: 'boolean',
+         required: required,
+         description: description,
+         defaultValue: defaultValue,
+       );
 
-  const AgentToolParameter.integer({bool required = false, String? description})
-    : this._(type: 'integer', required: required, description: description);
+  const AgentToolParameter.integer({
+    bool required = false,
+    String? description,
+    int? defaultValue,
+  }) : this._(
+         type: 'integer',
+         required: required,
+         description: description,
+         defaultValue: defaultValue,
+       );
 
-  const AgentToolParameter.object({bool required = false, String? description})
-    : this._(type: 'object', required: required, description: description);
+  const AgentToolParameter.object({
+    bool required = false,
+    String? description,
+    Map<String, Object?>? defaultValue,
+  }) : this._(
+         type: 'object',
+         required: required,
+         description: description,
+         defaultValue: defaultValue,
+       );
 
   const AgentToolParameter.array({
     bool required = false,
     String? description,
     required Map<String, Object> items,
+    List<Object?>? defaultValue,
   }) : this._(
          type: 'array',
          required: required,
          description: description,
          items: items,
+         defaultValue: defaultValue,
        );
 
   Map<String, Object> toJsonSchema() => {
@@ -77,6 +115,116 @@ class AgentToolDefinition {
     this.inputSchema,
     this.strict = true,
   });
+
+  /// Whether this tool's schema satisfies OpenAI's function-calling `strict`
+  /// mode without rewriting optional parameters into nullable union types.
+  ///
+  /// OpenAI strict mode requires `additionalProperties: false` AND every
+  /// declared property to appear in `required`. Built-in tools that expose
+  /// optional parameters therefore emit `strict: false` so every OpenAI and
+  /// OpenAI-compatible gateway accepts the schema uniformly.
+  bool get isOpenAiStrictCompatible {
+    if (!strict || inputSchema != null) return false;
+    return parameters.values.every((param) => param.required);
+  }
+
+  /// Normalizes raw model-supplied arguments against this tool's schema:
+  /// - drops explicit `null` values for optional parameters,
+  /// - coerces safe JSON wire mismatches (e.g. `1.0` -> `1`, `"0"` -> `0`,
+  ///   `"true"` -> `true`) for declared scalar types,
+  /// - injects schema-declared [AgentToolParameter.defaultValue] defaults.
+  Map<String, Object?> normalizeArguments(Map<String, Object?> raw) {
+    final schema = toJsonSchema();
+    final properties = schema['properties'] is Map
+        ? (schema['properties'] as Map)
+        : const <Object?, Object?>{};
+    final requiredKeys = <String>{
+      if (schema['required'] is List)
+        for (final key in schema['required'] as List)
+          if (key is String) key,
+    };
+
+    final normalized = <String, Object?>{};
+    for (final entry in raw.entries) {
+      final key = entry.key;
+      final value = entry.value;
+      final param = parameters[key];
+      final propSchema = properties[key];
+      final isRequired = param?.required ?? requiredKeys.contains(key);
+
+      if (value == null) {
+        final allowsNull =
+            propSchema is Map && _schemaAllowsNull(propSchema['type']);
+        if (!isRequired && !allowsNull) {
+          continue;
+        }
+        normalized[key] = null;
+        continue;
+      }
+
+      final expectedType =
+          param?.type ?? (propSchema is Map ? propSchema['type'] : null);
+      normalized[key] = _coerceScalar(value, expectedType);
+    }
+
+    for (final entry in parameters.entries) {
+      final defaultValue = entry.value.defaultValue;
+      if (defaultValue != null && !normalized.containsKey(entry.key)) {
+        normalized[entry.key] = defaultValue;
+      }
+    }
+
+    return Map<String, Object?>.unmodifiable(normalized);
+  }
+
+  static bool _schemaAllowsNull(Object? type) {
+    if (type == 'null') return true;
+    if (type is List) return type.contains('null');
+    return false;
+  }
+
+  static Object? _coerceScalar(Object? value, Object? expectedType) {
+    final target = switch (expectedType) {
+      String t => t,
+      List list =>
+        list.whereType<String>().firstWhere(
+          (t) => t != 'null',
+          orElse: () => '',
+        ),
+      _ => '',
+    };
+    switch (target) {
+      case 'integer':
+        if (value is int) return value;
+        if (value is double &&
+            value.isFinite &&
+            value == value.truncateToDouble()) {
+          return value.toInt();
+        }
+        if (value is String) {
+          final parsed = int.tryParse(value.trim());
+          if (parsed != null) return parsed;
+        }
+        return value;
+      case 'number':
+        if (value is num) return value;
+        if (value is String) {
+          final parsed = num.tryParse(value.trim());
+          if (parsed != null) return parsed;
+        }
+        return value;
+      case 'boolean':
+        if (value is bool) return value;
+        if (value is String) {
+          final lower = value.trim().toLowerCase();
+          if (lower == 'true') return true;
+          if (lower == 'false') return false;
+        }
+        return value;
+      default:
+        return value;
+    }
+  }
 
   Map<String, Object?> toJsonSchema() {
     final discoveredSchema = inputSchema;
@@ -128,6 +276,18 @@ class AgentToolCall {
     this.providerArguments,
     required this.arguments,
   });
+
+  /// Returns a copy with normalized runtime [arguments] while preserving the
+  /// original [providerArguments] for exact provider transcript replay.
+  AgentToolCall withNormalizedArguments(Map<String, Object?> normalized) =>
+      AgentToolCall._(
+        id: id,
+        name: name,
+        providerName: providerName,
+        thoughtSignature: thoughtSignature,
+        providerArguments: providerArguments ?? arguments,
+        arguments: Map<String, Object?>.unmodifiable(normalized),
+      );
 
   /// Returns null when [arguments] cannot be decoded to a JSON object.
   static AgentToolCall? fromRaw({
