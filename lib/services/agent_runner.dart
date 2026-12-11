@@ -230,7 +230,11 @@ class AgentRunner {
           );
           continue;
         }
-        _calls = reply.toolCalls;
+        final activeRegistry = registry();
+        _calls = [
+          for (final call in reply.toolCalls)
+            activeRegistry.normalizeToolCall(call),
+        ];
         _results.clear();
         history.add(
           _calls.isEmpty
@@ -263,7 +267,7 @@ class AgentRunner {
         }
         final rejection = AgentToolBatch.rejectionReason(
           _calls,
-          registry(),
+          activeRegistry,
           finishReason: reply.finishReason,
         );
         if (rejection != null) {

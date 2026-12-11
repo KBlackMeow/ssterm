@@ -17,7 +17,7 @@ class AgentProviderTools {
           'name': definition.name,
           'description': definition.description,
           'parameters': definition.toJsonSchema(),
-          'strict': definition.strict,
+          'strict': definition.isOpenAiStrictCompatible,
         },
       },
   ];

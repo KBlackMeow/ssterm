@@ -53,8 +53,11 @@ class AgentToolBatch {
       if (definition == null) {
         return 'Tool ${call.name} is unavailable. Choose an advertised tool.';
       }
-      final error = _validateObject(
+      final normalized = definition.normalizeArguments(
         call.providerArguments ?? call.arguments,
+      );
+      final error = _validateObject(
+        normalized,
         definition.toJsonSchema(),
       );
       if (error != null) return '${call.name}: $error';
@@ -91,15 +94,7 @@ class AgentToolBatch {
       if (property is! Map) continue;
       final type = property['type'];
       final value = entry.value;
-      final correctType = switch (type) {
-        'string' => value is String,
-        'boolean' => value is bool,
-        'integer' => value is int,
-        'number' => value is num,
-        'array' => value is List,
-        'object' => value is Map,
-        _ => true,
-      };
+      final correctType = _matchesType(value, type);
       if (!correctType) return 'Invalid type for ${entry.key}: expected $type.';
       final choices = property['enum'];
       if (choices is List && !choices.contains(value)) {
@@ -131,5 +126,21 @@ class AgentToolBatch {
       }
     }
     return null;
+  }
+
+  static bool _matchesType(Object? value, Object? type) {
+    if (type is List) {
+      return type.any((candidate) => _matchesType(value, candidate));
+    }
+    return switch (type) {
+      'null' => value == null,
+      'string' => value is String,
+      'boolean' => value is bool,
+      'integer' => value is int,
+      'number' => value is num,
+      'array' => value is List,
+      'object' => value is Map,
+      _ => true,
+    };
   }
 }
