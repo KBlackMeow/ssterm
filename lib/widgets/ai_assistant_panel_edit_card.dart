@@ -238,41 +238,46 @@ class _EditProposalCardState extends State<_EditProposalCard> {
               ),
               const SizedBox(height: 6),
             ],
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(
-                  onPressed: p.state == _EditProposalState.applying
-                      ? null
-                      : () {
-                          if (_rejectFormOpen) {
-                            widget.onReject(reason: _reasonController.text);
-                          } else {
-                            setState(() => _rejectFormOpen = true);
-                          }
-                        },
-                  style: TextButton.styleFrom(
-                    foregroundColor: const Color(0xFFFF6E67),
-                  ),
-                  child: Text(_rejectFormOpen ? 'Send rejection' : 'Reject'),
-                ),
-                const SizedBox(width: 8),
-                if (p.state == _EditProposalState.applying)
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                else
-                  ElevatedButton(
-                    onPressed: widget.onApply,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF98C379),
-                      foregroundColor: Colors.black,
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  TextButton(
+                    onPressed: p.state == _EditProposalState.applying
+                        ? null
+                        : () {
+                            if (_rejectFormOpen) {
+                              widget.onReject(reason: _reasonController.text);
+                            } else {
+                              setState(() => _rejectFormOpen = true);
+                            }
+                          },
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFFFF6E67),
                     ),
-                    child: const Text('Apply'),
+                    child: Text(_rejectFormOpen ? 'Send rejection' : 'Reject'),
                   ),
-              ],
+                  if (p.state == _EditProposalState.applying)
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    ElevatedButton(
+                      onPressed: widget.onApply,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF98C379),
+                        foregroundColor: Colors.black,
+                      ),
+                      child: const Text('Apply'),
+                    ),
+                ],
+              ),
             ),
           ],
         ],

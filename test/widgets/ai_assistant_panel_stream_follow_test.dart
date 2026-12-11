@@ -468,6 +468,53 @@ should not be written
     expect(find.byIcon(Icons.stop_rounded), findsNothing);
   });
 
+  testWidgets(
+    'dangerous command card wraps actions within a narrow 320 px panel without overflowing',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final http = _QueuedHttpOverrides([
+        _sseForToolCalls([
+          _nativeCall('danger', 'bash', {
+            'command': 'rm -rf /fixture/work',
+            'reason': 'Remove files',
+            'risk_level': 'dangerous',
+            'risk_reason': 'Deletes files',
+          }),
+        ]),
+      ]);
+      HttpOverrides.global = http;
+      addTearDown(() => HttpOverrides.global = null);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AiAssistantOverlay(
+              visible: true,
+              initialPosition: AiPanelPosition.right,
+              initialSize: 320,
+              agentConfig: _fakeAgentConfig(),
+              fileSystemAdapter: _MemoryFileSystemAdapter(),
+              fileBackupService: _NoBackup(),
+              onExecuteAsync: (cmd, {isCancelled, onUpdate, onSilence}) async =>
+                  CommandResult(output: '', exitCode: 0),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      );
+      await _sendTask(tester, 'Remove the directory');
+
+      final runAnyway = find.text('Run anyway');
+      expect(runAnyway, findsOneWidget);
+      await tester.ensureVisible(runAnyway);
+      expect(tester.takeException(), isNull);
+      final runRect = tester.getRect(runAnyway);
+      expect(runRect.left, greaterThanOrEqualTo(680.0));
+      expect(runRect.right, lessThanOrEqualTo(1000.0));
+    },
+  );
+
   testWidgets('question answer returns to runner as paired tool result', (
     tester,
   ) async {
