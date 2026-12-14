@@ -89,6 +89,7 @@ const ATTR_INVERSE: u32 = 1 << 5;
 const ATTR_INVISIBLE: u32 = 1 << 6;
 const ATTR_STRIKETHROUGH: u32 = 1 << 7;
 const ATTR_OVERLINE: u32 = 1 << 8;
+const CELL_PROTECTED: u8 = 1;
 const COLOR_NAMED: u32 = 1 << 25;
 const COLOR_PALETTE: u32 = 2 << 25;
 const COLOR_RGB: u32 = 3 << 25;
@@ -138,6 +139,7 @@ pub struct TerminalCore {
     saved_g1_dec_graphics: bool,
     saved_use_g1_charset: bool,
     saved_origin_mode: bool,
+    saved_protected_mode: bool,
     alt_saved_cursor_col: usize,
     alt_saved_cursor_row: usize,
     alt_saved_cursor_style: CursorStyle,
@@ -145,6 +147,7 @@ pub struct TerminalCore {
     alt_saved_g1_dec_graphics: bool,
     alt_saved_use_g1_charset: bool,
     alt_saved_origin_mode: bool,
+    alt_saved_protected_mode: bool,
     tab_stops: Vec<bool>,
     scrollback: Vec<TerminalCell>,
     scrollback_head: usize,
@@ -167,6 +170,8 @@ pub struct TerminalCore {
     origin_mode: bool,
     cursor_blink_mode: bool,
     cursor_visible_mode: bool,
+    // DECSCA: characters written while set are skipped by selective erase.
+    protected_mode: bool,
     app_keypad_mode: bool,
     report_focus_mode: bool,
     alt_buffer_mouse_scroll_mode: bool,
@@ -232,6 +237,7 @@ impl TerminalCore {
             saved_g1_dec_graphics: false,
             saved_use_g1_charset: false,
             saved_origin_mode: false,
+            saved_protected_mode: false,
             alt_saved_cursor_col: 0,
             alt_saved_cursor_row: 0,
             alt_saved_cursor_style: CursorStyle::default(),
@@ -239,6 +245,7 @@ impl TerminalCore {
             alt_saved_g1_dec_graphics: false,
             alt_saved_use_g1_charset: false,
             alt_saved_origin_mode: false,
+            alt_saved_protected_mode: false,
             tab_stops: (0..columns).map(|column| column % 8 == 0).collect(),
             scrollback: vec![TerminalCell::default(); columns.saturating_mul(max_scrollback_rows)],
             scrollback_head: 0,
@@ -261,6 +268,7 @@ impl TerminalCore {
             origin_mode: false,
             cursor_blink_mode: false,
             cursor_visible_mode: true,
+            protected_mode: false,
             app_keypad_mode: false,
             report_focus_mode: false,
             alt_buffer_mouse_scroll_mode: false,
@@ -565,7 +573,15 @@ impl TerminalCore {
             attributes: self.cursor_style.attributes,
             underline_color: self.cursor_style.underline_color,
             width,
-            reserved: [0; 3],
+            reserved: [
+                0,
+                0,
+                if self.protected_mode {
+                    CELL_PROTECTED
+                } else {
+                    0
+                },
+            ],
         }
     }
 
@@ -582,11 +598,22 @@ impl TerminalCore {
     }
 
     fn erase_range(&mut self, start: usize, end: usize) {
+        self.erase_range_with(start, end, false);
+    }
+
+    fn erase_range_selective(&mut self, start: usize, end: usize) {
+        self.erase_range_with(start, end, true);
+    }
+
+    fn erase_range_with(&mut self, start: usize, end: usize, selective: bool) {
         let cell = self.erase_cell();
         for logical in start..end {
             let row = logical / self.columns;
             let column = logical % self.columns;
             let index = self.index(row, column);
+            if selective && self.cells[index].reserved[2] & CELL_PROTECTED != 0 {
+                continue;
+            }
             self.cells[index] = cell;
             // A row whose end has been erased no longer runs into the next one.
             if column == self.columns - 1 {
@@ -825,38 +852,67 @@ impl TerminalCore {
             b'd' => {
                 self.cursor_row = min(row_top + self.parameter(0, 1).saturating_sub(1), row_bottom)
             }
-            b'J' => match self.params.first().copied().unwrap_or(0) {
-                0 => {
-                    let start = self.cursor_row * self.columns + self.cursor_col;
-                    self.erase_range(start, self.cells.len());
-                    self.dirty_start = min(self.dirty_start, self.cursor_row);
-                    self.dirty_end = self.rows - 1;
+            b'J' => {
+                let selective = self.csi_prefix == b'?';
+                let erase = |terminal: &mut Self, start: usize, end: usize| {
+                    if selective {
+                        terminal.erase_range_selective(start, end);
+                    } else {
+                        terminal.erase_range(start, end);
+                    }
+                };
+                match self.params.first().copied().unwrap_or(0) {
+                    0 => {
+                        let start = self.cursor_row * self.columns + self.cursor_col;
+                        erase(self, start, self.cells.len());
+                        self.dirty_start = min(self.dirty_start, self.cursor_row);
+                        self.dirty_end = self.rows - 1;
+                    }
+                    1 => {
+                        let end = self.cursor_row * self.columns + self.cursor_col + 1;
+                        erase(self, 0, end);
+                        self.dirty_start = 0;
+                        self.dirty_end = max(self.dirty_end, self.cursor_row);
+                    }
+                    2 => {
+                        erase(self, 0, self.cells.len());
+                        self.mark_all_dirty();
+                    }
+                    3 => {
+                        self.scrollback_head = 0;
+                        self.scrollback_len = 0;
+                        self.history_epoch = self.history_epoch.wrapping_add(1);
+                    }
+                    _ => {}
                 }
-                1 => {
-                    let end = self.cursor_row * self.columns + self.cursor_col + 1;
-                    self.erase_range(0, end);
-                    self.dirty_start = 0;
-                    self.dirty_end = max(self.dirty_end, self.cursor_row);
-                }
-                2 => {
-                    self.erase_range(0, self.cells.len());
-                    self.mark_all_dirty();
-                }
-                3 => {
-                    self.scrollback_head = 0;
-                    self.scrollback_len = 0;
-                    self.history_epoch = self.history_epoch.wrapping_add(1);
-                }
-                _ => {}
-            },
+            }
             b'K' => {
+                let selective = self.csi_prefix == b'?';
                 let row_start = self.cursor_row * self.columns;
                 let row_end = row_start + self.columns;
                 let cursor = row_start + self.cursor_col;
                 match self.params.first().copied().unwrap_or(0) {
-                    0 => self.erase_range(cursor, row_end),
-                    1 => self.erase_range(row_start, cursor + 1),
-                    2 => self.erase_range(row_start, row_end),
+                    0 => {
+                        if selective {
+                            self.erase_range_selective(cursor, row_end);
+                        } else {
+                            self.erase_range(cursor, row_end);
+                        }
+                    }
+                    1 => {
+                        if selective {
+                            self.erase_range_selective(row_start, cursor + 1);
+                        } else {
+                            self.erase_range(row_start, cursor + 1);
+                        }
+                    }
+                    2 => {
+                        if selective {
+                            self.erase_range_selective(row_start, row_end);
+                        } else {
+                            self.erase_range(row_start, row_end);
+                        }
+                    }
                     _ => {}
                 }
                 self.mark_dirty(self.cursor_row);
@@ -969,6 +1025,11 @@ impl TerminalCore {
             }
             b'q' if self.csi_prefix == b'>' => {
                 self.response.extend_from_slice(b"\x1bP>|SSTerm\x1b\\");
+            }
+            b'q' if self.csi_intermediate == b'"' && self.csi_prefix == 0 => {
+                // DECSCA: 1 protects subsequently written characters from
+                // selective erase; 0 and 2 leave them erasable.
+                self.protected_mode = self.params.first().copied().unwrap_or(0) == 1;
             }
             b'q' if self.csi_intermediate == b' ' => {
                 self.cursor_shape = self.parameter(0, 0) as u32;
@@ -1134,6 +1195,7 @@ impl TerminalCore {
         self.saved_g1_dec_graphics = false;
         self.saved_use_g1_charset = false;
         self.saved_origin_mode = false;
+        self.saved_protected_mode = false;
     }
 
     fn reset_alt_saved_cursor(&mut self) {
@@ -1144,6 +1206,7 @@ impl TerminalCore {
         self.alt_saved_g1_dec_graphics = false;
         self.alt_saved_use_g1_charset = false;
         self.alt_saved_origin_mode = false;
+        self.alt_saved_protected_mode = false;
     }
 
     fn save_cursor(&mut self) {
@@ -1154,6 +1217,7 @@ impl TerminalCore {
         self.saved_g1_dec_graphics = self.g1_dec_graphics;
         self.saved_use_g1_charset = self.use_g1_charset;
         self.saved_origin_mode = self.origin_mode;
+        self.saved_protected_mode = self.protected_mode;
     }
 
     fn restore_cursor(&mut self) {
@@ -1164,6 +1228,7 @@ impl TerminalCore {
         self.g1_dec_graphics = self.saved_g1_dec_graphics;
         self.use_g1_charset = self.saved_use_g1_charset;
         self.origin_mode = self.saved_origin_mode;
+        self.protected_mode = self.saved_protected_mode;
     }
 
     fn soft_reset(&mut self) {
@@ -1177,6 +1242,7 @@ impl TerminalCore {
         self.cursor_blink_mode = false;
         self.cursor_keys_mode = false;
         self.reverse_display_mode = false;
+        self.protected_mode = false;
         self.cursor_style = CursorStyle::default();
         self.g0_dec_graphics = false;
         self.g1_dec_graphics = false;
@@ -1239,6 +1305,10 @@ impl TerminalCore {
             &mut self.alt_saved_use_g1_charset,
         );
         std::mem::swap(&mut self.saved_origin_mode, &mut self.alt_saved_origin_mode);
+        std::mem::swap(
+            &mut self.saved_protected_mode,
+            &mut self.alt_saved_protected_mode,
+        );
         self.using_alt = true;
         self.mark_all_dirty();
     }
@@ -1270,6 +1340,10 @@ impl TerminalCore {
             &mut self.alt_saved_use_g1_charset,
         );
         std::mem::swap(&mut self.saved_origin_mode, &mut self.alt_saved_origin_mode);
+        std::mem::swap(
+            &mut self.saved_protected_mode,
+            &mut self.alt_saved_protected_mode,
+        );
         self.using_alt = false;
         self.mark_all_dirty();
     }
@@ -1481,6 +1555,7 @@ impl TerminalCore {
             || self.insert_mode
             || self.use_g1_charset
             || self.g0_dec_graphics
+            || self.protected_mode
         {
             return 0;
         }
@@ -2884,6 +2959,27 @@ mod tests {
         assert_eq!(terminal.row_text(0), "abbbb");
         terminal.feed(b"\x1b[0b");
         assert_eq!(terminal.row_text(0), "abbbbb");
+    }
+
+    #[test]
+    fn selective_erase_spares_protected_characters() {
+        let mut terminal = TerminalCore::new(8, 2);
+        terminal.feed(b"12\x1b[1\"q34\x1b[0\"q56");
+        assert_eq!(terminal.row_text(0), "123456");
+
+        terminal.feed(b"\x1b[1;1H\x1b[?K");
+        assert_eq!(terminal.row_text(0), "  34");
+
+        terminal.feed(b"\x1b[1;1H\x1b[K");
+        assert_eq!(terminal.row_text(0), "");
+    }
+
+    #[test]
+    fn decsc_restores_the_selective_erase_attribute() {
+        let mut terminal = TerminalCore::new(8, 2);
+        terminal.feed(b"\x1b[1\"q\x1b[s\x1b[0\"qAB\x1b[u\x1b[1;5HCD");
+        terminal.feed(b"\x1b[1;1H\x1b[?2K");
+        assert_eq!(terminal.row_text(0), "    CD");
     }
 
     #[test]
