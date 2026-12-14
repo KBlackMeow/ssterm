@@ -125,11 +125,31 @@ class Buffer {
     final cellWidth = terminal.widthPolicy.widthOf(codePoint);
     if (cellWidth == 0) return;
 
+    var writeWidth = cellWidth;
+    if (writeWidth > terminal.viewWidth) {
+      // A one-column terminal cannot represent a double-width glyph.
+      writeWidth = 1;
+    }
+
     if (_cursorX >= terminal.viewWidth) {
-      index();
-      setCursorX(0);
       if (terminal.autoWrapMode) {
+        index();
+        setCursorX(0);
         currentLine.isWrapped = true;
+      } else {
+        // Stay on the right margin and overwrite the last cell; DECAWM off
+        // must not feed a new line or scroll the screen.
+        setCursorX(terminal.viewWidth - 1);
+      }
+    }
+
+    if (_cursorX + writeWidth > terminal.viewWidth) {
+      if (terminal.autoWrapMode) {
+        index();
+        setCursorX(0);
+        currentLine.isWrapped = true;
+      } else {
+        writeWidth = terminal.viewWidth - _cursorX;
       }
     }
 
@@ -150,19 +170,19 @@ class Buffer {
     }
     // Conversely, replacing the leading cell of a wide glyph with a narrow
     // character must clear its trailing placeholder and attributes.
-    if (cellWidth != 2 &&
+    if (writeWidth != 2 &&
         line.getWidth(_cursorX) == 2 &&
         _cursorX + 1 < line.length) {
       line.eraseCell(_cursorX + 1, _cellStyleForMutation());
     }
-    line.setCell(_cursorX, codePoint, cellWidth, _cellStyleForMutation());
+    line.setCell(_cursorX, codePoint, writeWidth, _cellStyleForMutation());
     terminal.markDirtyRow(_cursorY);
 
     if (_cursorX < viewWidth) {
       _cursorX++;
     }
 
-    if (cellWidth == 2) {
+    if (writeWidth == 2) {
       // Write a blank placeholder for the right column of the wide char.
       // writeChar(0) would early-return because wcwidth(0)==0, so write directly.
       if (_cursorX < viewWidth) {
