@@ -5,6 +5,7 @@
 //! those operations can be profiled and evolved independently from the UI.
 
 use std::cmp::{max, min};
+use std::collections::HashMap;
 use std::ffi::CString;
 use std::os::raw::c_char;
 
@@ -90,6 +91,11 @@ const ATTR_INVISIBLE: u32 = 1 << 6;
 const ATTR_STRIKETHROUGH: u32 = 1 << 7;
 const ATTR_OVERLINE: u32 = 1 << 8;
 const CELL_PROTECTED: u8 = 1;
+/// Hyperlink ids occupy packed attribute bits 12-23, above the underline
+/// style (bits 9-11) and below the row metadata (bits 24-31).
+const HYPERLINK_SHIFT: u32 = 12;
+const HYPERLINK_MASK: u32 = 0xfff << HYPERLINK_SHIFT;
+const MAX_HYPERLINKS: usize = 0xfff;
 const COLOR_NAMED: u32 = 1 << 25;
 const COLOR_PALETTE: u32 = 2 << 25;
 const COLOR_RGB: u32 = 3 << 25;
@@ -195,6 +201,10 @@ pub struct TerminalCore {
     ambiguous_double_width: bool,
     title: CString,
     title_stack: Vec<CString>,
+    // OSC 8 links are stored once and referenced by id from cells.
+    hyperlinks: Vec<String>,
+    hyperlink_ids: HashMap<String, u16>,
+    active_hyperlink: u16,
     working_directory: CString,
     bells: u32,
     dirty_start: usize,
@@ -291,6 +301,9 @@ impl TerminalCore {
             ambiguous_double_width: false,
             title: CString::default(),
             title_stack: Vec::new(),
+            hyperlinks: Vec::new(),
+            hyperlink_ids: HashMap::new(),
+            active_hyperlink: 0,
             working_directory: CString::default(),
             bells: 0,
             dirty_start: rows,
@@ -508,7 +521,11 @@ impl TerminalCore {
             }
             self.cells[base].width = 2;
             let continuation = self.index(self.cursor_row, self.cursor_col);
-            self.cells[continuation] = self.styled_cell(0, 0);
+            let mut continuation_cell = self.styled_cell(0, 0);
+            continuation_cell.reserved[0] =
+                (continuation_cell.reserved[0] & 1) | (self.cells[base].reserved[0] & !1);
+            continuation_cell.reserved[2] = self.cells[base].reserved[2];
+            self.cells[continuation] = continuation_cell;
             self.cursor_col += 1;
         } else {
             let base_col = if self.cursor_col >= 2 {
@@ -539,7 +556,7 @@ impl TerminalCore {
             self.cells[base].width = 1;
             if base_col + 1 < self.columns {
                 let continuation = self.index(self.cursor_row, base_col + 1);
-                self.cells[continuation] = self.styled_cell(0, 0);
+                self.cells[continuation] = self.erase_cell();
             }
             self.cursor_col = base_col + 1;
         }
@@ -585,12 +602,26 @@ impl TerminalCore {
         }
     }
 
+    fn cell_hyperlink(cell: &TerminalCell) -> u16 {
+        u16::from(cell.reserved[0] >> 1) | (u16::from((cell.reserved[2] >> 1) & 0x1f) << 7)
+    }
+
+    fn set_cell_hyperlink(cell: &mut TerminalCell, id: u16) {
+        cell.reserved[0] = (cell.reserved[0] & 1) | ((id as u8 & 0x7f) << 1);
+        cell.reserved[2] = (cell.reserved[2] & 0xc1) | ((((id >> 7) as u8) & 0x1f) << 1);
+    }
+
     fn styled_cell(&self, codepoint: u32, width: u8) -> TerminalCell {
-        TerminalCell {
+        let mut cell = TerminalCell {
             codepoint,
             foreground: self.cursor_style.foreground,
             background: self.cursor_style.background,
-            attributes: self.cursor_style.attributes,
+            attributes: self.cursor_style.attributes
+                | if self.active_hyperlink != 0 {
+                    ATTR_UNDERLINE
+                } else {
+                    0
+                },
             underline_color: self.cursor_style.underline_color,
             width,
             reserved: [
@@ -602,7 +633,9 @@ impl TerminalCore {
                     0
                 },
             ],
-        }
+        };
+        Self::set_cell_hyperlink(&mut cell, self.active_hyperlink);
+        cell
     }
 
     fn erase_cell(&self) -> TerminalCell {
@@ -1426,6 +1459,9 @@ impl TerminalCore {
         self.alt_screen_head = 0;
         self.using_alt = false;
         self.title_stack.clear();
+        self.hyperlinks.clear();
+        self.hyperlink_ids.clear();
+        self.active_hyperlink = 0;
         self.reset_saved_cursor();
         self.reset_alt_saved_cursor();
         self.response.clear();
@@ -1661,6 +1697,32 @@ impl TerminalCore {
         format!("{}m", parts.join(";"))
     }
 
+    /// Sets the OSC 8 target for subsequently written cells. An empty URI
+    /// closes the current link. URIs are interned so cells can store a small
+    /// id instead of duplicated text.
+    fn set_hyperlink(&mut self, uri: &str) {
+        if uri.is_empty() {
+            self.active_hyperlink = 0;
+            return;
+        }
+        if uri.len() > 8192 {
+            self.active_hyperlink = 0;
+            return;
+        }
+        if let Some(id) = self.hyperlink_ids.get(uri) {
+            self.active_hyperlink = *id;
+            return;
+        }
+        if self.hyperlinks.len() >= MAX_HYPERLINKS {
+            self.active_hyperlink = 0;
+            return;
+        }
+        let id = (self.hyperlinks.len() + 1) as u16;
+        self.hyperlinks.push(uri.to_owned());
+        self.hyperlink_ids.insert(uri.to_owned(), id);
+        self.active_hyperlink = id;
+    }
+
     fn finish_osc(&mut self, terminator: u8) {
         let data = std::mem::take(&mut self.osc);
         // The parser stops collecting at the limit, so this may be incomplete.
@@ -1719,6 +1781,11 @@ impl TerminalCore {
                 }
             }
             "52" if !truncated => self.request_clipboard_write(value),
+            "8" if !truncated => {
+                if let Some((_params, uri)) = value.split_once(';') {
+                    self.set_hyperlink(uri);
+                }
+            }
             "1337" if value == "Capabilities" => {
                 self.response
                     .extend_from_slice(b"\x1b]1337;Capabilities=T3MSc6Ts2B");
@@ -1824,6 +1891,7 @@ impl TerminalCore {
             || self.use_g1_charset
             || self.g0_dec_graphics
             || self.protected_mode
+            || self.active_hyperlink != 0
         {
             return 0;
         }
@@ -2751,7 +2819,8 @@ fn pack_xterm_cells(cells: &[TerminalCell], output: &mut [u32]) {
         // The row-continues-on-next-row marker lives on a row's first cell.
         // History rows also carry their count of fixed rows there. Dart strips
         // both again when importing (see Terminal.applyPackedHistory).
-        output[offset + 2] = cell.attributes
+        output[offset + 2] = (cell.attributes & !HYPERLINK_MASK)
+            | (u32::from(TerminalCore::cell_hyperlink(cell)) << HYPERLINK_SHIFT)
             | (u32::from(cell.reserved[0] & 1) << WRAP_SHIFT)
             | (u32::from(cell.reserved[1]) << FIXED_ROWS_SHIFT);
         output[offset + 3] = cell.codepoint | (u32::from(cell.width) << WIDTH_SHIFT);
@@ -3116,6 +3185,44 @@ pub unsafe extern "C" fn ssterm_terminal_working_directory(
         .as_ref()
         .map(|value| value.working_directory.as_ptr())
         .unwrap_or(std::ptr::null())
+}
+#[no_mangle]
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
+pub unsafe extern "C" fn ssterm_terminal_hyperlink_count(terminal: *const TerminalCore) -> u32 {
+    terminal
+        .as_ref()
+        .map_or(0, |value| value.hyperlinks.len() as u32)
+}
+#[no_mangle]
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
+/// `destination` must be writable for `capacity` bytes when non-null.
+pub unsafe extern "C" fn ssterm_terminal_hyperlink(
+    terminal: *const TerminalCore,
+    id: u32,
+    destination: *mut c_char,
+    capacity: usize,
+) -> usize {
+    if id == 0 {
+        return 0;
+    }
+    let Some(link) = terminal
+        .as_ref()
+        .and_then(|value| value.hyperlinks.get(id.saturating_sub(1) as usize))
+    else {
+        return 0;
+    };
+    let bytes = link.as_bytes();
+    if !destination.is_null() && capacity >= bytes.len() {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), destination as *mut u8, bytes.len());
+        if capacity > bytes.len() {
+            *destination.add(bytes.len()) = 0;
+        }
+    }
+    bytes.len()
 }
 
 #[cfg(test)]
@@ -3902,6 +4009,26 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
         terminal.response.clear();
         terminal.feed(b"\x1b[20t\x1b[21t");
         assert_eq!(terminal.response, b"\x1b]Lone\x1b\\\x1b]lone\x1b\\");
+    }
+
+    #[test]
+    fn osc8_links_are_stored_once_and_packed_into_cells() {
+        let mut terminal = TerminalCore::new(20, 2);
+        terminal.feed(b"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\ plain");
+        assert_eq!(terminal.hyperlinks, vec!["https://example.com"]);
+        assert_eq!(TerminalCore::cell_hyperlink(&terminal.cells[0]), 1);
+        assert_eq!(TerminalCore::cell_hyperlink(&terminal.cells[3]), 1);
+        assert_eq!(TerminalCore::cell_hyperlink(&terminal.cells[4]), 0);
+        assert_eq!(TerminalCore::cell_hyperlink(&terminal.cells[5]), 0);
+
+        let mut packed = vec![0u32; 20 * 2 * 5];
+        pack_xterm_cells(&terminal.cells, &mut packed);
+        assert_eq!((packed[2] >> HYPERLINK_SHIFT) & 0xfff, 1);
+        assert_ne!(packed[2] & ATTR_UNDERLINE, 0);
+
+        terminal.feed(b"\x1b]8;;https://example.com\x1b\\x");
+        assert_eq!(terminal.hyperlinks.len(), 1);
+        assert_eq!(TerminalCore::cell_hyperlink(&terminal.cells[10]), 1);
     }
 
     #[test]

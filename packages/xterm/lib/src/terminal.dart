@@ -256,6 +256,19 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
 
   bool get isUsingAltBuffer => _buffer == _altBuffer;
 
+  final Map<int, String> _hyperlinks = {};
+
+  /// OSC 8 targets interned by the native core, keyed by one-based id.
+  Map<int, String> get hyperlinks => _hyperlinks;
+
+  void setHyperlink(int id, String uri) {
+    _hyperlinks[id] = uri;
+  }
+
+  void clearHyperlinks() {
+    _hyperlinks.clear();
+  }
+
   /// Lines of the active buffer.
   IndexAwareCircularBuffer<BufferLine> get lines => _buffer.lines;
 

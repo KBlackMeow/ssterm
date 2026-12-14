@@ -743,7 +743,11 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     if (x >= buffer.viewWidth || y < 0 || y >= buffer.lines.length) return null;
 
     final cell = CellOffset(x, y);
-    for (final link in TerminalLinkDetector.scan(buffer, y).links) {
+    for (final link in TerminalLinkDetector.scan(
+      buffer,
+      y,
+      hyperlinks: _terminal.hyperlinks,
+    ).links) {
       if (link.contains(cell)) return link;
     }
     return null;
@@ -766,7 +770,11 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
         final buffer = _shownBuffer;
         var row = firstLine;
         while (row <= lastLine) {
-          final scan = TerminalLinkDetector.scan(buffer, row);
+          final scan = TerminalLinkDetector.scan(
+            buffer,
+            row,
+            hyperlinks: _terminal.hyperlinks,
+          );
           for (final link in scan.links) {
             _paintLink(canvas, offset, link, firstLine, lastLine);
           }

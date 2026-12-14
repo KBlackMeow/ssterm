@@ -115,4 +115,13 @@ uint32_t ssterm_terminal_scrollback_rows(const SstermTerminalCore *terminal);
 const char *ssterm_terminal_title(const SstermTerminalCore *terminal);
 const char *ssterm_terminal_working_directory(const SstermTerminalCore *terminal);
 
+// OSC 8 hyperlink table. Ids are one-based and contiguous; old tables are
+// discarded on RIS, so a count that decreases means callers must clear their
+// cache and refetch from one.
+uint32_t ssterm_terminal_hyperlink_count(
+    const SstermTerminalCore *terminal);
+size_t ssterm_terminal_hyperlink(
+    const SstermTerminalCore *terminal, uint32_t id, char *destination,
+    size_t destination_capacity);
+
 #endif

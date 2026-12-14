@@ -115,4 +115,24 @@ void main() {
       'see https://a.com/x here',
     );
   });
+
+  test('reports OSC 8 hyperlink cell runs', () {
+    final terminal = _terminal('alpha beta', columns: 20);
+    terminal.setHyperlink(3, 'https://example.com/x');
+    final line = terminal.buffer.lines[0];
+    for (var x = 0; x < 5; x++) {
+      line.setAttributes(x, line.getAttributes(x) | (3 << 12));
+    }
+    final links = TerminalLinkDetector.scan(
+      terminal.buffer,
+      0,
+      hyperlinks: terminal.hyperlinks,
+    ).links;
+    expect(links, hasLength(1));
+    expect(links.single.url, 'https://example.com/x');
+    expect(links.single.begin, const CellOffset(0, 0));
+    expect(links.single.end, const CellOffset(5, 0));
+    expect(links.single.contains(const CellOffset(4, 0)), isTrue);
+    expect(links.single.contains(const CellOffset(5, 0)), isFalse);
+  });
 }

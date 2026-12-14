@@ -53,8 +53,13 @@ abstract final class TerminalLinkDetector {
     caseSensitive: false,
   );
 
-  /// Scans the wrapped rows that [row] belongs to.
-  static TerminalLinkScan scan(Buffer buffer, int row) {
+  /// Scans the wrapped rows that [row] belongs to. [hyperlinks] maps OSC 8
+  /// cell ids to targets, which are reported before text-detected URLs.
+  static TerminalLinkScan scan(
+    Buffer buffer,
+    int row, {
+    Map<int, String>? hyperlinks,
+  }) {
     final lines = buffer.lines;
 
     var first = row;
@@ -70,8 +75,13 @@ abstract final class TerminalLinkDetector {
       last++;
     }
 
+    final links = <TerminalLink>[];
+    if (hyperlinks != null && hyperlinks.isNotEmpty) {
+      _scanOscLinks(buffer, first, last, hyperlinks, links);
+    }
+
     if (!_mayContainLink(buffer, first, last)) {
-      return TerminalLinkScan(last, const []);
+      return TerminalLinkScan(last, links);
     }
 
     // One character per cell, so that an index in the text is also a position.
@@ -92,7 +102,6 @@ abstract final class TerminalLinkDetector {
     final cutStart = first > 0 && lines[first].isWrapped;
     final cutEnd = last + 1 < lines.length && lines[last + 1].isWrapped;
 
-    final links = <TerminalLink>[];
     for (final match in _pattern.allMatches(text)) {
       // Only part of such an address was read.
       if (cutStart && match.start == 0) continue;
@@ -110,6 +119,73 @@ abstract final class TerminalLinkDetector {
     }
 
     return TerminalLinkScan(last, links);
+  }
+
+  static const _hyperlinkShift = 12;
+  static const _hyperlinkMask = 0xfff << _hyperlinkShift;
+
+  static void _scanOscLinks(
+    Buffer buffer,
+    int first,
+    int last,
+    Map<int, String> hyperlinks,
+    List<TerminalLink> links,
+  ) {
+    final width = buffer.viewWidth;
+    final count = (last - first + 1) * width;
+    var currentId = 0;
+    var runStart = -1;
+    for (var index = 0; index < count; index++) {
+      final y = first + index ~/ width;
+      final x = index % width;
+      final line = buffer.lines[y];
+      final id = x < line.length
+          ? (line.getAttributes(x) & _hyperlinkMask) >> _hyperlinkShift
+          : 0;
+      if (id == currentId) continue;
+      if (currentId != 0 && runStart >= 0) {
+        _appendOscLink(
+          hyperlinks,
+          links,
+          currentId,
+          width,
+          first,
+          runStart,
+          index - 1,
+        );
+      }
+      currentId = id;
+      runStart = id == 0 ? -1 : index;
+    }
+    if (currentId != 0 && runStart >= 0) {
+      _appendOscLink(
+        hyperlinks,
+        links,
+        currentId,
+        width,
+        first,
+        runStart,
+        count - 1,
+      );
+    }
+  }
+
+  static void _appendOscLink(
+    Map<int, String> hyperlinks,
+    List<TerminalLink> links,
+    int id,
+    int width,
+    int first,
+    int start,
+    int end,
+  ) {
+    final url = hyperlinks[id];
+    if (url == null || url.isEmpty) return;
+    links.add(TerminalLink(
+      url,
+      CellOffset(start % width, first + start ~/ width),
+      CellOffset(end % width + 1, first + end ~/ width),
+    ));
   }
 
   /// A cheap check for "://", which most output does not have.

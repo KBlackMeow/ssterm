@@ -48,6 +48,7 @@ class RustTerminalBridge implements TerminalByteSink {
   int _rows;
   int? _historyEpoch;
   var _scrollbackSequence = 0;
+  var _hyperlinkCount = 0;
   Timer? _historyRebuildTimer;
   Timer? _synchronizedOutputFlushTimer;
   var _resizePublishScheduled = false;
@@ -134,6 +135,7 @@ class RustTerminalBridge implements TerminalByteSink {
     _synchronizedOutputFlushTimer = null;
     _syncHistory(forceRebuild: forceHistoryRebuild);
     _syncModes();
+    _syncHyperlinks();
 
     // `renderSnapshotInto` retains a complete native screen, updating it by
     // per-consumer row revisions. Import that same complete frame here; the
@@ -233,6 +235,21 @@ class RustTerminalBridge implements TerminalByteSink {
       bracketedPasteMode: flags & _modeBracketedPaste != 0,
       cursorShape: _renderBuffer.cursorShape,
     );
+  }
+
+  void _syncHyperlinks() {
+    final count = core.hyperlinkCount;
+    if (count == _hyperlinkCount) return;
+    if (count < _hyperlinkCount) {
+      // RIS discards the native table; ids are assigned from one again.
+      terminal.clearHyperlinks();
+      _hyperlinkCount = 0;
+    }
+    for (var id = _hyperlinkCount + 1; id <= count; id++) {
+      final uri = core.hyperlink(id);
+      if (uri.isNotEmpty) terminal.setHyperlink(id, uri);
+    }
+    _hyperlinkCount = count;
   }
 
   void resize(int columns, int rows) {

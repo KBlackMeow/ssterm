@@ -343,6 +343,17 @@ class RustTerminalCore {
         .lookupFunction<_StringValueNative, _StringValueDart>(
           'ssterm_terminal_working_directory',
         );
+    // An older bundled library has no OSC 8 hyperlink table.
+    if (_library.providesSymbol('ssterm_terminal_hyperlink_count') &&
+        _library.providesSymbol('ssterm_terminal_hyperlink')) {
+      _hyperlinkCount = _library
+          .lookupFunction<_HyperlinkCountNative, _HyperlinkCountDart>(
+            'ssterm_terminal_hyperlink_count',
+          );
+      _hyperlink = _library.lookupFunction<_HyperlinkNative, _HyperlinkDart>(
+        'ssterm_terminal_hyperlink',
+      );
+    }
   }
 
   final DynamicLibrary _library;
@@ -363,6 +374,8 @@ class RustTerminalCore {
   late final _SetForegroundRgbDart _setForegroundRgb;
   late final _StringValueDart _title;
   late final _StringValueDart _workingDirectory;
+  _HyperlinkCountDart? _hyperlinkCount;
+  _HyperlinkDart? _hyperlink;
   Pointer<Uint8> _inputBuffer = nullptr.cast<Uint8>();
   var _inputCapacity = 0;
   Pointer<Uint8> _responseBuffer = nullptr.cast<Uint8>();
@@ -578,6 +591,29 @@ class RustTerminalCore {
     return value == nullptr ? '' : value.toDartString();
   }
 
+  /// Number of OSC 8 hyperlinks interned by the core. Ids are one-based.
+  int get hyperlinkCount {
+    _ensureOpen();
+    return _hyperlinkCount?.call(_handle) ?? 0;
+  }
+
+  /// The URI for a one-based hyperlink id, or an empty string.
+  String hyperlink(int id) {
+    _ensureOpen();
+    final lookup = _hyperlink;
+    if (lookup == null || id < 1) return '';
+    final needed = lookup(_handle, id, nullptr.cast(), 0);
+    if (needed == 0) return '';
+    final buffer = calloc<Uint8>(needed + 1);
+    try {
+      final written = lookup(_handle, id, buffer.cast(), needed + 1);
+      if (written != needed) return '';
+      return buffer.cast<Utf8>().toDartString();
+    } finally {
+      calloc.free(buffer);
+    }
+  }
+
   void _ensureInputCapacity(int required) {
     if (required <= _inputCapacity) return;
     var next = _inputCapacity == 0 ? 4096 : _inputCapacity;
@@ -777,6 +813,22 @@ typedef _SetForegroundRgbNative =
 typedef _SetForegroundRgbDart = void Function(Pointer<Void> handle, int rgb);
 typedef _StringValueNative = Pointer<Utf8> Function(Pointer<Void> handle);
 typedef _StringValueDart = Pointer<Utf8> Function(Pointer<Void> handle);
+typedef _HyperlinkCountNative = Uint32 Function(Pointer<Void> handle);
+typedef _HyperlinkCountDart = int Function(Pointer<Void> handle);
+typedef _HyperlinkNative =
+    IntPtr Function(
+      Pointer<Void> handle,
+      Uint32 id,
+      Pointer<Int8> destination,
+      IntPtr destinationLength,
+    );
+typedef _HyperlinkDart =
+    int Function(
+      Pointer<Void> handle,
+      int id,
+      Pointer<Int8> destination,
+      int destinationLength,
+    );
 
 typedef _IncrementalRenderSnapshotNative =
     IntPtr Function(

@@ -1,7 +1,7 @@
 use ssterm_terminal_core::{
     ssterm_terminal_create, ssterm_terminal_destroy, ssterm_terminal_feed,
-    ssterm_terminal_row_text, ssterm_terminal_snapshot, ssterm_terminal_snapshot_xterm_cells,
-    TerminalCell, TerminalSnapshot,
+    ssterm_terminal_hyperlink, ssterm_terminal_hyperlink_count, ssterm_terminal_row_text,
+    ssterm_terminal_snapshot, ssterm_terminal_snapshot_xterm_cells, TerminalCell, TerminalSnapshot,
 };
 
 #[test]
@@ -100,6 +100,29 @@ fn c_abi_copies_a_complete_versioned_snapshot() {
         assert_eq!(cells[4].codepoint, u32::from(b'c'));
         assert_eq!(cells[5].codepoint, u32::from(b'd'));
 
+        ssterm_terminal_destroy(terminal);
+    }
+}
+
+#[test]
+fn c_abi_exposes_the_osc8_hyperlink_table() {
+    unsafe {
+        let terminal = ssterm_terminal_create(20, 1);
+        let stream = b"\x1b]8;;https://example.com\x1b\\link";
+        ssterm_terminal_feed(terminal, stream.as_ptr(), stream.len());
+        assert_eq!(ssterm_terminal_hyperlink_count(terminal), 1);
+
+        let required = ssterm_terminal_hyperlink(terminal, 1, std::ptr::null_mut(), 0);
+        assert_eq!(required, "https://example.com".len());
+        let mut output = vec![0i8; required + 1];
+        assert_eq!(
+            ssterm_terminal_hyperlink(terminal, 1, output.as_mut_ptr(), output.len()),
+            required
+        );
+        assert_eq!(
+            std::ffi::CStr::from_ptr(output.as_ptr()).to_str().unwrap(),
+            "https://example.com"
+        );
         ssterm_terminal_destroy(terminal);
     }
 }

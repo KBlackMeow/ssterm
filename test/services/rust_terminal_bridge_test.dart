@@ -76,6 +76,34 @@ void main() {
   );
 
   test(
+    'bridge imports OSC 8 hyperlinks and cell ids',
+    () {
+      final terminal = Terminal()..resize(20, 2);
+      final core = RustTerminalCore.open(
+        columns: 20,
+        rows: 2,
+        libraryPath: path,
+      );
+      final bridge = RustTerminalBridge(core: core, terminal: terminal);
+      try {
+        bridge.write(utf8.encode(
+          '\x1b]8;;https://example.com/x\x1b\\link\x1b]8;;\x1b\\ plain',
+        ));
+        expect(terminal.hyperlinks[1], 'https://example.com/x');
+        final line = terminal.buffer.lines[0];
+        expect((line.getAttributes(0) >> 12) & 0xfff, 1);
+        expect((line.getAttributes(3) >> 12) & 0xfff, 1);
+        expect((line.getAttributes(5) >> 12) & 0xfff, 0);
+        expect(line.getAttributes(0) & CellAttr.underline, isNot(0));
+      } finally {
+        bridge.close();
+        core.close();
+      }
+    },
+    skip: available ? false : 'run cargo build --release before this ABI test',
+  );
+
+  test(
     'programs write the clipboard through OSC 52 but cannot read it',
     () {
       final written = <String>[];
