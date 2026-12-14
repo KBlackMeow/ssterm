@@ -1369,6 +1369,14 @@ impl TerminalCore {
         }
     }
 
+    fn reset_alt_input_modes(&mut self) {
+        // A full-screen application owns the keyboard while it runs. Reset
+        // input modes a shell or previous program may have left enabled so
+        // arrow and keypad keys are not sent in application form unexpectedly.
+        self.cursor_keys_mode = false;
+        self.app_keypad_mode = false;
+    }
+
     fn set_dec_mode(&mut self, mode: u16, enabled: bool) {
         match mode {
             1 => self.cursor_keys_mode = enabled,
@@ -1403,6 +1411,7 @@ impl TerminalCore {
                 if enabled {
                     self.save_cursor();
                     self.use_alt_buffer();
+                    self.reset_alt_input_modes();
                     self.cursor_style = CursorStyle::default();
                 } else {
                     self.use_main_buffer();
@@ -1412,6 +1421,7 @@ impl TerminalCore {
             1047 => {
                 if enabled {
                     self.use_alt_buffer();
+                    self.reset_alt_input_modes();
                     self.cursor_style = CursorStyle::default();
                 } else {
                     self.clear_alt_buffer();
@@ -1430,6 +1440,7 @@ impl TerminalCore {
                     self.save_cursor();
                     self.clear_alt_buffer();
                     self.use_alt_buffer();
+                    self.reset_alt_input_modes();
                     self.cursor_style = CursorStyle::default();
                 } else {
                     self.use_main_buffer();
@@ -3810,6 +3821,18 @@ mod alt_screen_resize_tests {
         let mut terminal = TerminalCore::new(10, 5);
         terminal.feed(b"\x1b[?6h\x1b[?1049h\x1b[?6l\x1b[?1049l");
         assert!(terminal.origin_mode);
+    }
+
+    #[test]
+    fn entering_the_alt_screen_resets_leaked_keyboard_modes() {
+        for enter in [&b"\x1b[?47h"[..], &b"\x1b[?1047h"[..], &b"\x1b[?1049h"[..]] {
+            let mut terminal = TerminalCore::new(10, 5);
+            terminal.feed(b"\x1b[?1h\x1b=");
+            assert!(terminal.cursor_keys_mode && terminal.app_keypad_mode);
+            terminal.feed(enter);
+            assert!(!terminal.cursor_keys_mode, "{enter:?}");
+            assert!(!terminal.app_keypad_mode, "{enter:?}");
+        }
     }
 
     #[test]
