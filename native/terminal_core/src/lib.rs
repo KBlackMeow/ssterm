@@ -194,6 +194,7 @@ pub struct TerminalCore {
     width_legacy: bool,
     ambiguous_double_width: bool,
     title: CString,
+    title_stack: Vec<CString>,
     working_directory: CString,
     bells: u32,
     dirty_start: usize,
@@ -289,6 +290,7 @@ impl TerminalCore {
             width_legacy: false,
             ambiguous_double_width: false,
             title: CString::default(),
+            title_stack: Vec::new(),
             working_directory: CString::default(),
             bells: 0,
             dirty_start: rows,
@@ -1154,6 +1156,28 @@ impl TerminalCore {
                 18 | 19 => self.response.extend_from_slice(
                     format!("\x1b[8;{};{}t", self.rows, self.columns).as_bytes(),
                 ),
+                20 => {
+                    self.response.extend_from_slice(b"\x1b]L");
+                    self.response.extend_from_slice(self.title.as_bytes());
+                    self.response.extend_from_slice(b"\x1b\\");
+                }
+                21 => {
+                    self.response.extend_from_slice(b"\x1b]l");
+                    self.response.extend_from_slice(self.title.as_bytes());
+                    self.response.extend_from_slice(b"\x1b\\");
+                }
+                22 => {
+                    if self.title_stack.len() >= 10 {
+                        self.title_stack.remove(0);
+                    }
+                    self.title_stack.push(self.title.clone());
+                }
+                23 => {
+                    if let Some(title) = self.title_stack.pop() {
+                        self.title = title;
+                        self.title_changed = true;
+                    }
+                }
                 _ => {}
             },
             b'u' if self.csi_prefix == b'?' => {
@@ -1401,6 +1425,7 @@ impl TerminalCore {
         self.screen_head = 0;
         self.alt_screen_head = 0;
         self.using_alt = false;
+        self.title_stack.clear();
         self.reset_saved_cursor();
         self.reset_alt_saved_cursor();
         self.response.clear();
@@ -3860,6 +3885,18 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
         terminal.response.clear();
         terminal.feed(b"\x1bP+q787878\x1b\\");
         assert_eq!(terminal.response, b"\x1bP0+r\x1b\\");
+    }
+
+    #[test]
+    fn pushes_pops_and_reports_the_window_title() {
+        let mut terminal = TerminalCore::new(10, 2);
+        terminal.feed(b"\x1b]0;one\x07\x1b[22t\x1b]0;two\x07\x1b[23t");
+        assert_eq!(terminal.title.to_string_lossy(), "one");
+        assert!(terminal.title_changed);
+
+        terminal.response.clear();
+        terminal.feed(b"\x1b[20t\x1b[21t");
+        assert_eq!(terminal.response, b"\x1b]Lone\x1b\\\x1b]lone\x1b\\");
     }
 
     #[test]
