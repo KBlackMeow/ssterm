@@ -413,22 +413,33 @@ impl TerminalCore {
                 let first = self.index(self.cursor_row, 0);
                 self.cells[first].reserved[0] |= 1;
                 self.mark_dirty(self.cursor_row);
+                self.cursor_col = 0;
+                self.line_feed();
+            } else {
+                // With DECAWM reset the cursor stays on the right margin and
+                // each new glyph overwrites the last cell; it must not feed a
+                // new line or scroll the screen.
+                self.cursor_col = self.columns - 1;
             }
-            self.cursor_col = 0;
-            self.line_feed();
         }
+        let mut width = width;
         if self.cursor_col + width > self.columns {
-            // A wide glyph that does not fit also soft-wraps the row. Blank
-            // the column it skips, then mark the row after erasing it.
             if self.auto_wrap {
+                // A wide glyph that does not fit also soft-wraps the row. Blank
+                // the column it skips, then mark the row after erasing it.
                 let last = self.index(self.cursor_row, self.columns - 1);
                 self.cells[last] = TerminalCell::default();
                 let first = self.index(self.cursor_row, 0);
                 self.cells[first].reserved[0] |= 1;
                 self.mark_dirty(self.cursor_row);
+                self.cursor_col = 0;
+                self.line_feed();
+            } else {
+                // A double-width glyph cannot straddle the right margin. Keep
+                // it on the last column as a clipped single cell rather than
+                // wrapping when autowrap is disabled.
+                width = self.columns - self.cursor_col;
             }
-            self.cursor_col = 0;
-            self.line_feed();
         }
         let index = self.index(self.cursor_row, self.cursor_col);
         if self.insert_mode {
@@ -2844,6 +2855,15 @@ mod tests {
         terminal.feed(b"\x1b[?1049h");
         capture(&terminal, &mut metadata, &mut versions, &mut words);
         assert!(words.iter().all(|word| *word == 0));
+    }
+
+    #[test]
+    fn disabled_autowrap_overwrites_the_last_column_instead_of_wrapping() {
+        let mut terminal = TerminalCore::new(4, 3);
+        terminal.feed(b"\x1b[?7labcdef");
+        assert_eq!(terminal.row_text(0), "abcf");
+        assert_eq!(terminal.row_text(1), "");
+        assert_eq!(terminal.cursor_row, 0);
     }
 
     #[test]
