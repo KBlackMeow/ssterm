@@ -178,6 +178,8 @@ pub struct TerminalCore {
     g0_dec_graphics: bool,
     g1_dec_graphics: bool,
     use_g1_charset: bool,
+    // Last graphic character written, repeated by CSI Ps b (REP).
+    preceding_codepoint: u32,
     response: Vec<u8>,
     // Base64 text a program asked to place on the host clipboard (OSC 52).
     clipboard: Vec<u8>,
@@ -270,6 +272,7 @@ impl TerminalCore {
             g0_dec_graphics: false,
             g1_dec_graphics: false,
             use_g1_charset: false,
+            preceding_codepoint: 0,
             response: Vec::with_capacity(128),
             clipboard: Vec::new(),
             background_rgb: 0x1e1e1e,
@@ -456,6 +459,7 @@ impl TerminalCore {
         }
         self.mark_dirty(self.cursor_row);
         self.cursor_col += width;
+        self.preceding_codepoint = value as u32;
     }
 
     fn apply_variation_selector(&mut self, selector: char) {
@@ -856,6 +860,13 @@ impl TerminalCore {
                     _ => {}
                 }
                 self.mark_dirty(self.cursor_row);
+            }
+            b'b' if self.csi_prefix == 0 => {
+                if let Some(value) = char::from_u32(self.preceding_codepoint) {
+                    for _ in 0..amount {
+                        self.put_char(value);
+                    }
+                }
             }
             b'@' => self.insert_blank_chars(amount),
             b'P' => self.delete_chars(amount),
@@ -2864,6 +2875,15 @@ mod tests {
         assert_eq!(terminal.row_text(0), "abcf");
         assert_eq!(terminal.row_text(1), "");
         assert_eq!(terminal.cursor_row, 0);
+    }
+
+    #[test]
+    fn repeat_previous_character_repeats_the_last_glyph() {
+        let mut terminal = TerminalCore::new(8, 2);
+        terminal.feed(b"ab\x1b[3b");
+        assert_eq!(terminal.row_text(0), "abbbb");
+        terminal.feed(b"\x1b[0b");
+        assert_eq!(terminal.row_text(0), "abbbbb");
     }
 
     #[test]
