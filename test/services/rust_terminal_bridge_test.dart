@@ -114,9 +114,10 @@ void main() {
       );
       final bridge = RustTerminalBridge(core: core, terminal: terminal);
       try {
-        bridge.write(utf8.encode('\x1b[>4;1m\x1b[>1u'));
+        bridge.write(utf8.encode('\x1b[>4;1m\x1b[>1u\x1b[?1016h'));
         expect(terminal.modifyOtherKeys, 1);
         expect(terminal.kittyKeyboardFlags, 1);
+        expect(terminal.mousePixelMode, isTrue);
       } finally {
         bridge.close();
         core.close();

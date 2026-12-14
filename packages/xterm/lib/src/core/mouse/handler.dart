@@ -16,6 +16,11 @@ class TerminalMouseEvent {
   /// The position of button state change.
   final CellOffset position;
 
+  /// Position in terminal pixels for mode 1016, or null when unavailable.
+  final int? pixelX;
+
+  final int? pixelY;
+
   /// The state of the terminal.
   final TerminalState state;
 
@@ -33,6 +38,8 @@ class TerminalMouseEvent {
     required this.button,
     required this.buttonState,
     required this.position,
+    this.pixelX,
+    this.pixelY,
     required this.state,
     required this.platform,
     this.shift = false,
@@ -86,6 +93,9 @@ class ClickMouseHandler implements TerminalMouseHandler {
             event.buttonState,
             event.position,
             event.state.mouseReportMode,
+            pixelMode: event.state.mousePixelMode,
+            pixelX: event.pixelX,
+            pixelY: event.pixelY,
             shift: event.shift,
             alt: event.alt,
             ctrl: event.ctrl,
@@ -122,6 +132,9 @@ class UpDownMouseHandler implements TerminalMouseHandler {
           event.buttonState,
           event.position,
           event.state.mouseReportMode,
+          pixelMode: event.state.mousePixelMode,
+          pixelX: event.pixelX,
+          pixelY: event.pixelY,
           shift: event.shift,
           alt: event.alt,
           ctrl: event.ctrl,
@@ -140,6 +153,9 @@ class UpDownMouseHandler implements TerminalMouseHandler {
           event.buttonState,
           event.position,
           event.state.mouseReportMode,
+          pixelMode: event.state.mousePixelMode,
+          pixelX: event.pixelX,
+          pixelY: event.pixelY,
           shift: event.shift,
           alt: event.alt,
           ctrl: event.ctrl,
@@ -156,6 +172,9 @@ class UpDownMouseHandler implements TerminalMouseHandler {
           event.buttonState,
           event.position,
           event.state.mouseReportMode,
+          pixelMode: event.state.mousePixelMode,
+          pixelX: event.pixelX,
+          pixelY: event.pixelY,
           shift: event.shift,
           alt: event.alt,
           ctrl: event.ctrl,

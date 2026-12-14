@@ -13,10 +13,17 @@ abstract class MouseReporter {
     bool alt = false,
     bool ctrl = false,
     bool motion = false,
+    bool pixelMode = false,
+    int? pixelX,
+    int? pixelY,
   }) {
     // 1-based coordinates.
-    final x = position.x + 1;
-    final y = position.y + 1;
+    var x = position.x + 1;
+    var y = position.y + 1;
+    if (pixelMode && pixelX != null && pixelY != null) {
+      x = pixelX;
+      y = pixelY;
+    }
 
     // Modifier bits: shift=4, alt=8, ctrl=16, motion=32.
     int mods = 0;

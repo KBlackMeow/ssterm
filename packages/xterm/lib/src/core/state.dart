@@ -54,6 +54,8 @@ abstract class TerminalState {
 
   int get modifyOtherKeys;
 
+  bool get mousePixelMode;
+
   void markDirtyRow(int row);
 
   void markDirtyRows(int start, int end);

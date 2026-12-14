@@ -377,6 +377,12 @@ class RustTerminalCore {
             'ssterm_terminal_color_overrides',
           );
     }
+    if (_library.providesSymbol('ssterm_terminal_mouse_pixel_mode')) {
+      _mousePixelMode = _library
+          .lookupFunction<_UintValueNative, _UintValueDart>(
+            'ssterm_terminal_mouse_pixel_mode',
+          );
+    }
   }
 
   final DynamicLibrary _library;
@@ -403,6 +409,7 @@ class RustTerminalCore {
   _UintValueDart? _modifyOtherKeys;
   _Uint64ValueDart? _colorEpoch;
   _ColorOverridesDart? _colorOverrides;
+  _UintValueDart? _mousePixelMode;
   Pointer<Uint8> _inputBuffer = nullptr.cast<Uint8>();
   var _inputCapacity = 0;
   Pointer<Uint8> _responseBuffer = nullptr.cast<Uint8>();
@@ -634,6 +641,11 @@ class RustTerminalCore {
   int get modifyOtherKeys {
     _ensureOpen();
     return _modifyOtherKeys?.call(_handle) ?? 0;
+  }
+
+  bool get mousePixelMode {
+    _ensureOpen();
+    return (_mousePixelMode?.call(_handle) ?? 0) != 0;
   }
 
   /// Monotonic counter for OSC 4/10/11/12 color overrides.

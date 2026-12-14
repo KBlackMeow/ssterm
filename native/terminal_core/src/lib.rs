@@ -192,6 +192,7 @@ pub struct TerminalCore {
     alt_modify_other_keys: u8,
     mouse_mode: u32,
     mouse_report_mode: u32,
+    mouse_pixel_mode: bool,
     cursor_shape: u32,
     g0_dec_graphics: bool,
     g1_dec_graphics: bool,
@@ -305,6 +306,7 @@ impl TerminalCore {
             alt_modify_other_keys: 0,
             mouse_mode: 0,
             mouse_report_mode: 0,
+            mouse_pixel_mode: false,
             cursor_shape: 0,
             g0_dec_graphics: false,
             g1_dec_graphics: false,
@@ -1695,6 +1697,7 @@ impl TerminalCore {
             1006 => self.mouse_report_mode = if enabled { 2 } else { 0 },
             1007 => self.alt_buffer_mouse_scroll_mode = enabled,
             1015 => self.mouse_report_mode = if enabled { 3 } else { 0 },
+            1016 => self.mouse_pixel_mode = enabled,
             2004 => self.bracketed_paste_mode = enabled,
             // DECSET 2026 (synchronized output) is surfaced in the snapshot
             // so the Flutter bridge can publish one complete frame at the
@@ -1763,6 +1766,7 @@ impl TerminalCore {
             1006 => self.mouse_report_mode == 2,
             1007 => self.alt_buffer_mouse_scroll_mode,
             1015 => self.mouse_report_mode == 3,
+            1016 => self.mouse_pixel_mode,
             2004 => self.bracketed_paste_mode,
             2026 => self.synchronized_output_mode,
             _ => return None,
@@ -3484,6 +3488,15 @@ pub unsafe extern "C" fn ssterm_terminal_modify_other_keys(terminal: *const Term
 /// # Safety
 ///
 /// `terminal` must be null or point to a live terminal from this library.
+pub unsafe extern "C" fn ssterm_terminal_mouse_pixel_mode(terminal: *const TerminalCore) -> u32 {
+    terminal
+        .as_ref()
+        .map_or(0, |value| u32::from(value.mouse_pixel_mode))
+}
+#[no_mangle]
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
 pub unsafe extern "C" fn ssterm_terminal_color_epoch(terminal: *const TerminalCore) -> u64 {
     terminal.as_ref().map_or(0, |value| value.color_epoch)
 }
@@ -4453,11 +4466,12 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
     #[test]
     fn htop_mouse_modes_enable_press_and_release_reporting() {
         let mut terminal = TerminalCore::new(80, 25);
-        terminal.feed(b"\x1b[?1006;1000h");
+        terminal.feed(b"\x1b[?1006;1000h\x1b[?1016h");
 
         let snapshot = terminal.snapshot_metadata();
         assert_eq!(snapshot.mouse_mode, 2);
         assert_eq!(snapshot.mouse_report_mode, 2);
+        assert!(terminal.mouse_pixel_mode);
     }
 
     #[test]

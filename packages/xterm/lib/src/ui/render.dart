@@ -519,6 +519,8 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
       alt: alt,
       ctrl: ctrl,
       motion: motion,
+      pixelX: offset.dx.round(),
+      pixelY: offset.dy.round(),
     );
   }
 

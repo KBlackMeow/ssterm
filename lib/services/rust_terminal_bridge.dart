@@ -239,6 +239,7 @@ class RustTerminalBridge implements TerminalByteSink {
     );
     terminal.setKittyKeyboardFlags(core.kittyKeyboardFlags);
     terminal.setModifyOtherKeys(core.modifyOtherKeys);
+    terminal.setMousePixelMode(core.mousePixelMode);
   }
 
   void _syncHyperlinks() {
