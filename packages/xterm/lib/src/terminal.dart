@@ -183,6 +183,10 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
 
   bool _bracketedPasteMode = false;
 
+  int _kittyKeyboardFlags = 0;
+
+  int _modifyOtherKeys = 0;
+
   /// DECSCUSR cursor shape: 0=default, 1=blink-block, 2=steady-block,
   /// 3=blink-underline, 4=steady-underline, 5=blink-bar, 6=steady-bar.
   int _decscusrShape = 0;
@@ -244,6 +248,20 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
 
   @override
   bool get bracketedPasteMode => _bracketedPasteMode;
+
+  @override
+  int get kittyKeyboardFlags => _kittyKeyboardFlags;
+
+  @override
+  int get modifyOtherKeys => _modifyOtherKeys;
+
+  void setKittyKeyboardFlags(int flags) {
+    _kittyKeyboardFlags = flags & 0x1f;
+  }
+
+  void setModifyOtherKeys(int level) {
+    _modifyOtherKeys = level.clamp(0, 3);
+  }
 
   /// Current active buffer of the terminal. This is initially [mainBuffer] and
   /// can be switched back and forth from [altBuffer] to [mainBuffer] when

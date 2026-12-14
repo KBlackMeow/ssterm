@@ -124,4 +124,12 @@ size_t ssterm_terminal_hyperlink(
     const SstermTerminalCore *terminal, uint32_t id, char *destination,
     size_t destination_capacity);
 
+// Keyboard protocol state parsed from the PTY stream. The Dart input layer
+// uses these to encode modified keys for xterm modifyOtherKeys and Kitty's
+// progressive keyboard protocol.
+uint32_t ssterm_terminal_kitty_keyboard_flags(
+    const SstermTerminalCore *terminal);
+uint32_t ssterm_terminal_modify_other_keys(
+    const SstermTerminalCore *terminal);
+
 #endif

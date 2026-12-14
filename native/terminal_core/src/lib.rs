@@ -184,6 +184,12 @@ pub struct TerminalCore {
     alt_buffer_mouse_scroll_mode: bool,
     bracketed_paste_mode: bool,
     synchronized_output_mode: bool,
+    kitty_keyboard_flags: u32,
+    kitty_keyboard_stack: Vec<u32>,
+    modify_other_keys: u8,
+    alt_kitty_keyboard_flags: u32,
+    alt_kitty_keyboard_stack: Vec<u32>,
+    alt_modify_other_keys: u8,
     mouse_mode: u32,
     mouse_report_mode: u32,
     cursor_shape: u32,
@@ -286,6 +292,12 @@ impl TerminalCore {
             alt_buffer_mouse_scroll_mode: false,
             bracketed_paste_mode: false,
             synchronized_output_mode: false,
+            kitty_keyboard_flags: 0,
+            kitty_keyboard_stack: Vec::new(),
+            modify_other_keys: 0,
+            alt_kitty_keyboard_flags: 0,
+            alt_kitty_keyboard_stack: Vec::new(),
+            alt_modify_other_keys: 0,
             mouse_mode: 0,
             mouse_report_mode: 0,
             cursor_shape: 0,
@@ -1085,11 +1097,41 @@ impl TerminalCore {
                 self.cursor_row = if self.origin_mode { self.margin_top } else { 0 };
                 self.cursor_col = 0;
             }
+            b'm' if self.csi_prefix == b'>' => {
+                // XTMODKEYS: Pp = 4 selects modifyOtherKeys.
+                if self.params.first().copied().unwrap_or(0) == 4 {
+                    self.modify_other_keys = self.params.get(1).copied().unwrap_or(0).min(3) as u8;
+                }
+            }
             // SGR has no private prefix. ChatCode uses `CSI > 4 m` for
             // modifyOtherKeys; interpreting that as SGR 4 leaks underline
             // into every cell written afterwards.
             b'm' if self.csi_prefix == 0 => self.sgr(),
             b's' if self.csi_prefix == 0 => self.save_cursor(),
+            b'u' if self.csi_prefix == b'>' => {
+                // Kitty keyboard: push the current flags and enable new ones.
+                if self.kitty_keyboard_stack.len() >= 32 {
+                    self.kitty_keyboard_stack.remove(0);
+                }
+                self.kitty_keyboard_stack.push(self.kitty_keyboard_flags);
+                self.kitty_keyboard_flags = self.params.first().copied().unwrap_or(0) as u32 & 0x1f;
+            }
+            b'u' if self.csi_prefix == b'<' => {
+                // Kitty keyboard: pop the requested number of saved states.
+                let count = self.parameter(0, 1);
+                for _ in 0..count {
+                    self.kitty_keyboard_flags = self.kitty_keyboard_stack.pop().unwrap_or(0);
+                }
+            }
+            b'u' if self.csi_prefix == b'=' => {
+                // Kitty keyboard: set/or/clear the flag bits.
+                let flags = self.params.first().copied().unwrap_or(0) as u32 & 0x1f;
+                match self.params.get(1).copied().unwrap_or(1) {
+                    2 => self.kitty_keyboard_flags |= flags,
+                    3 => self.kitty_keyboard_flags &= !flags,
+                    _ => self.kitty_keyboard_flags = flags,
+                }
+            }
             b'u' if self.csi_prefix == 0 => self.restore_cursor(),
             b'I' => {
                 for _ in 0..amount {
@@ -1214,7 +1256,8 @@ impl TerminalCore {
                 _ => {}
             },
             b'u' if self.csi_prefix == b'?' => {
-                self.response.extend_from_slice(b"\x1b[?0u");
+                self.response
+                    .extend_from_slice(format!("\x1b[?{}u", self.kitty_keyboard_flags).as_bytes());
             }
             b'q' if self.csi_prefix == b'>' => {
                 self.response.extend_from_slice(b"\x1bP>|SSTerm\x1b\\");
@@ -1462,6 +1505,12 @@ impl TerminalCore {
         self.hyperlinks.clear();
         self.hyperlink_ids.clear();
         self.active_hyperlink = 0;
+        self.kitty_keyboard_flags = 0;
+        self.kitty_keyboard_stack.clear();
+        self.modify_other_keys = 0;
+        self.alt_kitty_keyboard_flags = 0;
+        self.alt_kitty_keyboard_stack.clear();
+        self.alt_modify_other_keys = 0;
         self.reset_saved_cursor();
         self.reset_alt_saved_cursor();
         self.response.clear();
@@ -1506,6 +1555,15 @@ impl TerminalCore {
             &mut self.saved_protected_mode,
             &mut self.alt_saved_protected_mode,
         );
+        std::mem::swap(
+            &mut self.kitty_keyboard_flags,
+            &mut self.alt_kitty_keyboard_flags,
+        );
+        std::mem::swap(
+            &mut self.kitty_keyboard_stack,
+            &mut self.alt_kitty_keyboard_stack,
+        );
+        std::mem::swap(&mut self.modify_other_keys, &mut self.alt_modify_other_keys);
         self.using_alt = true;
         self.mark_all_dirty();
     }
@@ -1541,6 +1599,15 @@ impl TerminalCore {
             &mut self.saved_protected_mode,
             &mut self.alt_saved_protected_mode,
         );
+        std::mem::swap(
+            &mut self.kitty_keyboard_flags,
+            &mut self.alt_kitty_keyboard_flags,
+        );
+        std::mem::swap(
+            &mut self.kitty_keyboard_stack,
+            &mut self.alt_kitty_keyboard_stack,
+        );
+        std::mem::swap(&mut self.modify_other_keys, &mut self.alt_modify_other_keys);
         self.using_alt = false;
         self.mark_all_dirty();
     }
@@ -1554,6 +1621,7 @@ impl TerminalCore {
             // Clearing a screen also discards the cursor saved on it, so a
             // later DECRC cannot jump back into the previous alt session.
             self.reset_saved_cursor();
+            self.reset_active_keyboard_modes();
             // Re-entering an already active alternate screen clears cells
             // without a buffer switch to invalidate its render revisions.
             self.mark_all_dirty();
@@ -1563,6 +1631,7 @@ impl TerminalCore {
             self.alt_cursor_col = 0;
             self.alt_cursor_row = 0;
             self.reset_alt_saved_cursor();
+            self.reset_alt_keyboard_modes();
         }
     }
 
@@ -1572,6 +1641,18 @@ impl TerminalCore {
         // arrow and keypad keys are not sent in application form unexpectedly.
         self.cursor_keys_mode = false;
         self.app_keypad_mode = false;
+    }
+
+    fn reset_alt_keyboard_modes(&mut self) {
+        self.alt_kitty_keyboard_flags = 0;
+        self.alt_kitty_keyboard_stack.clear();
+        self.alt_modify_other_keys = 0;
+    }
+
+    fn reset_active_keyboard_modes(&mut self) {
+        self.kitty_keyboard_flags = 0;
+        self.kitty_keyboard_stack.clear();
+        self.modify_other_keys = 0;
     }
 
     fn set_dec_mode(&mut self, mode: u16, enabled: bool) {
@@ -3224,6 +3305,26 @@ pub unsafe extern "C" fn ssterm_terminal_hyperlink(
     }
     bytes.len()
 }
+#[no_mangle]
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
+pub unsafe extern "C" fn ssterm_terminal_kitty_keyboard_flags(
+    terminal: *const TerminalCore,
+) -> u32 {
+    terminal
+        .as_ref()
+        .map_or(0, |value| value.kitty_keyboard_flags)
+}
+#[no_mangle]
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
+pub unsafe extern "C" fn ssterm_terminal_modify_other_keys(terminal: *const TerminalCore) -> u32 {
+    terminal
+        .as_ref()
+        .map_or(0, |value| u32::from(value.modify_other_keys))
+}
 
 #[cfg(test)]
 mod tests {
@@ -4029,6 +4130,34 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
         terminal.feed(b"\x1b]8;;https://example.com\x1b\\x");
         assert_eq!(terminal.hyperlinks.len(), 1);
         assert_eq!(TerminalCore::cell_hyperlink(&terminal.cells[10]), 1);
+    }
+
+    #[test]
+    fn tracks_modify_other_keys_and_kitty_keyboard_flags() {
+        let mut terminal = TerminalCore::new(10, 2);
+        terminal.feed(b"\x1b[>4;1m\x1b[>4;2m");
+        assert_eq!(terminal.modify_other_keys, 2);
+        terminal.feed(b"\x1b[>4m");
+        assert_eq!(terminal.modify_other_keys, 0);
+
+        terminal.feed(b"\x1b[>5u");
+        assert_eq!(terminal.kitty_keyboard_flags, 5);
+        terminal.response.clear();
+        terminal.feed(b"\x1b[?u");
+        assert_eq!(terminal.response, b"\x1b[?5u");
+
+        terminal.feed(b"\x1b[=3u");
+        assert_eq!(terminal.kitty_keyboard_flags, 3);
+        terminal.feed(b"\x1b[>2u");
+        assert_eq!(terminal.kitty_keyboard_flags, 2);
+        terminal.feed(b"\x1b[<u");
+        assert_eq!(terminal.kitty_keyboard_flags, 3);
+
+        terminal.feed(b"\x1b[>5u\x1b[?1049h");
+        assert_eq!(terminal.kitty_keyboard_flags, 0);
+        terminal.feed(b"\x1b[>1u");
+        terminal.feed(b"\x1b[?1049l");
+        assert_eq!(terminal.kitty_keyboard_flags, 5);
     }
 
     #[test]

@@ -105,4 +105,53 @@ void main() {
       expect(output, '\x1b[1;2H');
     });
   });
+
+  group('enhanced keyboard protocols', () {
+    test('encodes modifyOtherKeys at levels 1, 2 and 3', () {
+      final output = <String>[];
+      final terminal = Terminal(onOutput: output.add);
+
+      terminal.setModifyOtherKeys(1);
+      terminal.keyInput(TerminalKey.keyA, alt: true);
+      expect(output.last, '\x1b[27;3;97~');
+
+      terminal.setModifyOtherKeys(2);
+      terminal.keyInput(TerminalKey.keyA, ctrl: true);
+      expect(output.last, '\x1b[27;5;97~');
+
+      terminal.setModifyOtherKeys(3);
+      terminal.keyInput(TerminalKey.keyA);
+      expect(output.last, '\x1b[27;1;97~');
+    });
+
+    test('encodes kitty disambiguation without breaking legacy controls', () {
+      final output = <String>[];
+      final terminal = Terminal(onOutput: output.add);
+      terminal.setKittyKeyboardFlags(1);
+
+      terminal.keyInput(TerminalKey.escape);
+      expect(output.last, '\x1b[27u');
+
+      terminal.keyInput(TerminalKey.keyA, ctrl: true);
+      expect(output.last, '\x1b[97;5u');
+
+      terminal.keyInput(TerminalKey.enter);
+      expect(output.last, '\r');
+    });
+
+    test('encodes all keys when kitty report-all is enabled', () {
+      final output = <String>[];
+      final terminal = Terminal(onOutput: output.add);
+      terminal.setKittyKeyboardFlags(8);
+
+      terminal.keyInput(TerminalKey.keyA);
+      expect(output.last, '\x1b[97u');
+
+      terminal.keyInput(TerminalKey.arrowUp);
+      expect(output.last, '\x1b[57352u');
+
+      terminal.keyInput(TerminalKey.enter);
+      expect(output.last, '\x1b[13u');
+    });
+  });
 }

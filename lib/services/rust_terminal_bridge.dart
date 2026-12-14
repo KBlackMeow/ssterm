@@ -235,6 +235,8 @@ class RustTerminalBridge implements TerminalByteSink {
       bracketedPasteMode: flags & _modeBracketedPaste != 0,
       cursorShape: _renderBuffer.cursorShape,
     );
+    terminal.setKittyKeyboardFlags(core.kittyKeyboardFlags);
+    terminal.setModifyOtherKeys(core.modifyOtherKeys);
   }
 
   void _syncHyperlinks() {

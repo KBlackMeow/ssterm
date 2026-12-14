@@ -50,6 +50,10 @@ abstract class TerminalState {
 
   bool get bracketedPasteMode;
 
+  int get kittyKeyboardFlags;
+
+  int get modifyOtherKeys;
+
   void markDirtyRow(int row);
 
   void markDirtyRows(int start, int end);

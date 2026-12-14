@@ -354,6 +354,18 @@ class RustTerminalCore {
         'ssterm_terminal_hyperlink',
       );
     }
+    if (_library.providesSymbol('ssterm_terminal_kitty_keyboard_flags')) {
+      _kittyKeyboardFlags = _library
+          .lookupFunction<_UintValueNative, _UintValueDart>(
+            'ssterm_terminal_kitty_keyboard_flags',
+          );
+    }
+    if (_library.providesSymbol('ssterm_terminal_modify_other_keys')) {
+      _modifyOtherKeys = _library
+          .lookupFunction<_UintValueNative, _UintValueDart>(
+            'ssterm_terminal_modify_other_keys',
+          );
+    }
   }
 
   final DynamicLibrary _library;
@@ -376,6 +388,8 @@ class RustTerminalCore {
   late final _StringValueDart _workingDirectory;
   _HyperlinkCountDart? _hyperlinkCount;
   _HyperlinkDart? _hyperlink;
+  _UintValueDart? _kittyKeyboardFlags;
+  _UintValueDart? _modifyOtherKeys;
   Pointer<Uint8> _inputBuffer = nullptr.cast<Uint8>();
   var _inputCapacity = 0;
   Pointer<Uint8> _responseBuffer = nullptr.cast<Uint8>();
@@ -597,6 +611,18 @@ class RustTerminalCore {
     return _hyperlinkCount?.call(_handle) ?? 0;
   }
 
+  /// Kitty progressive keyboard flags enabled by the program.
+  int get kittyKeyboardFlags {
+    _ensureOpen();
+    return _kittyKeyboardFlags?.call(_handle) ?? 0;
+  }
+
+  /// xterm modifyOtherKeys level (0 disables it).
+  int get modifyOtherKeys {
+    _ensureOpen();
+    return _modifyOtherKeys?.call(_handle) ?? 0;
+  }
+
   /// The URI for a one-based hyperlink id, or an empty string.
   String hyperlink(int id) {
     _ensureOpen();
@@ -813,6 +839,8 @@ typedef _SetForegroundRgbNative =
 typedef _SetForegroundRgbDart = void Function(Pointer<Void> handle, int rgb);
 typedef _StringValueNative = Pointer<Utf8> Function(Pointer<Void> handle);
 typedef _StringValueDart = Pointer<Utf8> Function(Pointer<Void> handle);
+typedef _UintValueNative = Uint32 Function(Pointer<Void> handle);
+typedef _UintValueDart = int Function(Pointer<Void> handle);
 typedef _HyperlinkCountNative = Uint32 Function(Pointer<Void> handle);
 typedef _HyperlinkCountDart = int Function(Pointer<Void> handle);
 typedef _HyperlinkNative =

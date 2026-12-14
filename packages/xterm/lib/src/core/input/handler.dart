@@ -99,10 +99,166 @@ class CascadeInputHandler implements TerminalInputHandler {
 /// See also:
 ///  * [CascadeInputHandler]
 const defaultInputHandler = CascadeInputHandler([
+  EnhancedKeyInputHandler(),
   KeytabInputHandler(),
   CtrlInputHandler(),
   AltInputHandler(),
 ]);
+
+/// Encodes modified keys for xterm's modifyOtherKeys and Kitty's progressive
+/// keyboard protocol. Returning null falls back to the legacy keytab mapping.
+class EnhancedKeyInputHandler implements TerminalInputHandler {
+  const EnhancedKeyInputHandler();
+
+  @override
+  String? call(TerminalKeyboardEvent event) {
+    final kitty = event.state.kittyKeyboardFlags;
+    if (kitty != 0) {
+      final encoded = _encodeKitty(event, kitty);
+      if (encoded != null) return encoded;
+    }
+    final level = event.state.modifyOtherKeys;
+    if (level != 0) {
+      return _encodeModifyOtherKeys(event, level);
+    }
+    return null;
+  }
+
+  String? _encodeKitty(TerminalKeyboardEvent event, int flags) {
+    final code = _keyCode(event.key);
+    if (code == null) return null;
+
+    final functional = code >= 0xE000;
+    final reportAll = flags & 8 != 0;
+    final disambiguate = flags & 1 != 0;
+    // Kitty keeps Enter/Tab/Backspace in their legacy form under the
+    // disambiguate flag so a crashed program cannot lock the user out of a
+    // shell. Escape and modified ASCII keys switch to CSI u.
+    final legacyControl = event.key == TerminalKey.enter ||
+        event.key == TerminalKey.tab ||
+        event.key == TerminalKey.backspace;
+    final modified = event.ctrl || event.alt;
+    if (!reportAll &&
+        !(disambiguate &&
+            !functional &&
+            (event.key == TerminalKey.escape ||
+                (modified && !legacyControl) ||
+                (event.shift && event.alt)))) {
+      return null;
+    }
+    final encodedModifiers = _modifierBits(event) + 1;
+    return encodedModifiers == 1
+        ? '\x1b[${code}u'
+        : '\x1b[${code};${encodedModifiers}u';
+  }
+
+  String? _encodeModifyOtherKeys(TerminalKeyboardEvent event, int level) {
+    final shouldEncode = level >= 3 ||
+        event.alt ||
+        (level >= 2 && (event.shift || event.ctrl));
+    if (!shouldEncode) return null;
+
+    final code = _xtermCode(event.key, event.shift);
+    if (code == null || code >= 0xE000) return null;
+
+    final modifiers = _modifierBits(event) + 1;
+    return '\x1b[27;$modifiers;$code~';
+  }
+
+  int _modifierBits(TerminalKeyboardEvent event) {
+    var modifiers = 0;
+    if (event.shift) modifiers |= 1;
+    if (event.alt) modifiers |= 2;
+    if (event.ctrl) modifiers |= 4;
+    return modifiers;
+  }
+}
+
+int? _keyCode(TerminalKey key) {
+  final index = key.index;
+  final a = TerminalKey.keyA.index;
+  final z = TerminalKey.keyZ.index;
+  if (index >= a && index <= z) return 0x61 + index - a;
+
+  final one = TerminalKey.digit1.index;
+  final zero = TerminalKey.digit0.index;
+  if (index >= one && index <= zero) {
+    return 0x30 + ((index - one + 1) % 10);
+  }
+
+  return switch (key) {
+    TerminalKey.enter || TerminalKey.numpadEnter => 13,
+    TerminalKey.escape => 27,
+    TerminalKey.backspace => 127,
+    TerminalKey.tab => 9,
+    TerminalKey.space => 32,
+    TerminalKey.minus => 0x2d,
+    TerminalKey.equal => 0x3d,
+    TerminalKey.bracketLeft => 0x5b,
+    TerminalKey.bracketRight => 0x5d,
+    TerminalKey.backslash => 0x5c,
+    TerminalKey.semicolon => 0x3b,
+    TerminalKey.quote => 0x27,
+    TerminalKey.backquote => 0x60,
+    TerminalKey.comma => 0x2c,
+    TerminalKey.period => 0x2e,
+    TerminalKey.slash => 0x2f,
+    TerminalKey.insert => 57348,
+    TerminalKey.delete => 57349,
+    TerminalKey.arrowLeft => 57350,
+    TerminalKey.arrowRight => 57351,
+    TerminalKey.arrowUp => 57352,
+    TerminalKey.arrowDown => 57353,
+    TerminalKey.pageUp => 57354,
+    TerminalKey.pageDown => 57355,
+    TerminalKey.home => 57356,
+    TerminalKey.end => 57357,
+    TerminalKey.capsLock => 57358,
+    TerminalKey.scrollLock => 57359,
+    TerminalKey.numLock => 57360,
+    TerminalKey.printScreen => 57361,
+    TerminalKey.pause => 57362,
+    TerminalKey.contextMenu => 57363,
+    _ => _functionKeyCode(key),
+  };
+}
+
+int? _functionKeyCode(TerminalKey key) {
+  final index = key.index;
+  final f1 = TerminalKey.f1.index;
+  final f12 = TerminalKey.f12.index;
+  if (index >= f1 && index <= f12) return 57364 + index - f1;
+  final f13 = TerminalKey.f13.index;
+  final f24 = TerminalKey.f24.index;
+  if (index >= f13 && index <= f24) return 57376 + index - f13;
+  return null;
+}
+
+int? _xtermCode(TerminalKey key, bool shift) {
+  final code = _keyCode(key);
+  if (code == null || code >= 0xE000) return null;
+  if (!shift) return code;
+
+  if (code >= 0x61 && code <= 0x7a) return code - 0x20;
+  if (code >= 0x30 && code <= 0x39) {
+    const shifted = r')!@#$%^&*(';
+    return shifted.codeUnitAt(code - 0x30);
+  }
+  return switch (code) {
+    0x2d => 0x5f,
+    0x3d => 0x2b,
+    0x5b => 0x7b,
+    0x5d => 0x7d,
+    0x5c => 0x7c,
+    0x3b => 0x3a,
+    0x27 => 0x22,
+    0x60 => 0x7e,
+    0x2c => 0x3c,
+    0x2e => 0x3e,
+    0x2f => 0x3f,
+    _ => code,
+  };
+}
 
 /// A [TerminalInputHandler] that translates key events according to a keytab
 /// file. If no keytab is provided, [Keytab.defaultKeytab] is used.
