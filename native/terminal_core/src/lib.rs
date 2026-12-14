@@ -1953,6 +1953,7 @@ impl TerminalCore {
                         }
                     }
                     0x8d if self.utf8.is_empty() => self.reverse_index(),
+                    0x8e | 0x8f if self.utf8.is_empty() => {}
                     0x9a if self.utf8.is_empty() => {
                         self.response.extend_from_slice(b"\x1b[?1;2c");
                     }
@@ -3387,6 +3388,10 @@ mod tests {
         assert_eq!(terminal.cursor_col, 0);
         terminal.feed(b"\x8d");
         assert_eq!(terminal.cursor_row, 1);
+
+        let row = terminal.row_text(1);
+        terminal.feed(&[0x8e, 0x8f]);
+        assert_eq!(terminal.row_text(1), row);
     }
 
     #[test]
