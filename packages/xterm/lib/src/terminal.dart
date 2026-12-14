@@ -287,6 +287,54 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
     _hyperlinks.clear();
   }
 
+  final Map<int, int> _paletteOverrides = {};
+
+  /// OSC 4 palette overrides keyed by palette index, as 0xRRGGBB values.
+  Map<int, int> get paletteOverrides => _paletteOverrides;
+
+  int? foregroundOverride;
+
+  int? backgroundOverride;
+
+  int? cursorOverride;
+
+  /// Applies the native core's 259 color override words. `0xffffffff` means
+  /// "use the theme value".
+  void setColorOverrides(List<int> values) {
+    if (values.length != 259) return;
+    final next = <int, int>{};
+    for (var index = 0; index < 256; index++) {
+      final value = values[index];
+      if (value != 0xffffffff) next[index] = value & 0xffffff;
+    }
+    var same = next.length == _paletteOverrides.length;
+    if (same) {
+      for (final entry in next.entries) {
+        if (_paletteOverrides[entry.key] != entry.value) {
+          same = false;
+          break;
+        }
+      }
+    }
+    int? resolve(int value) => value == 0xffffffff ? null : value & 0xffffff;
+    final foreground = resolve(values[256]);
+    final background = resolve(values[257]);
+    final cursor = resolve(values[258]);
+    if (same &&
+        foreground == foregroundOverride &&
+        background == backgroundOverride &&
+        cursor == cursorOverride) {
+      return;
+    }
+    _paletteOverrides
+      ..clear()
+      ..addAll(next);
+    foregroundOverride = foreground;
+    backgroundOverride = background;
+    cursorOverride = cursor;
+    notifyListeners();
+  }
+
   /// Lines of the active buffer.
   IndexAwareCircularBuffer<BufferLine> get lines => _buffer.lines;
 

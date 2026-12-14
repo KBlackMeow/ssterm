@@ -132,4 +132,12 @@ uint32_t ssterm_terminal_kitty_keyboard_flags(
 uint32_t ssterm_terminal_modify_other_keys(
     const SstermTerminalCore *terminal);
 
+// Dynamic color overrides from OSC 4/10/11/12. Epoch changes when the
+// overrides change; 259 words are palette[256], foreground, background and
+// cursor, with UINT32_MAX meaning "use the theme value".
+uint64_t ssterm_terminal_color_epoch(const SstermTerminalCore *terminal);
+size_t ssterm_terminal_color_overrides(
+    const SstermTerminalCore *terminal, uint32_t *destination,
+    size_t destination_capacity);
+
 #endif

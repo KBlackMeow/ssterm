@@ -1,9 +1,9 @@
 use ssterm_terminal_core::{
-    ssterm_terminal_create, ssterm_terminal_destroy, ssterm_terminal_feed,
-    ssterm_terminal_hyperlink, ssterm_terminal_hyperlink_count,
-    ssterm_terminal_kitty_keyboard_flags, ssterm_terminal_modify_other_keys,
-    ssterm_terminal_row_text, ssterm_terminal_snapshot, ssterm_terminal_snapshot_xterm_cells,
-    TerminalCell, TerminalSnapshot,
+    ssterm_terminal_color_epoch, ssterm_terminal_color_overrides, ssterm_terminal_create,
+    ssterm_terminal_destroy, ssterm_terminal_feed, ssterm_terminal_hyperlink,
+    ssterm_terminal_hyperlink_count, ssterm_terminal_kitty_keyboard_flags,
+    ssterm_terminal_modify_other_keys, ssterm_terminal_row_text, ssterm_terminal_snapshot,
+    ssterm_terminal_snapshot_xterm_cells, TerminalCell, TerminalSnapshot,
 };
 
 #[test]
@@ -137,6 +137,26 @@ fn c_abi_exposes_keyboard_protocol_state() {
         ssterm_terminal_feed(terminal, stream.as_ptr(), stream.len());
         assert_eq!(ssterm_terminal_modify_other_keys(terminal), 1);
         assert_eq!(ssterm_terminal_kitty_keyboard_flags(terminal), 5);
+        ssterm_terminal_destroy(terminal);
+    }
+}
+
+#[test]
+fn c_abi_exposes_palette_and_dynamic_color_overrides() {
+    unsafe {
+        let terminal = ssterm_terminal_create(10, 2);
+        let stream = b"\x1b]10;#112233\x1b\\\x1b]4;2;rgb:11/22/33\x1b\\";
+        ssterm_terminal_feed(terminal, stream.as_ptr(), stream.len());
+        assert!(ssterm_terminal_color_epoch(terminal) > 0);
+
+        let mut colors = [0u32; 259];
+        assert_eq!(
+            ssterm_terminal_color_overrides(terminal, colors.as_mut_ptr(), colors.len()),
+            259
+        );
+        assert_eq!(colors[2], 0x112233);
+        assert_eq!(colors[0], u32::MAX);
+        assert_eq!(colors[256], 0x112233);
         ssterm_terminal_destroy(terminal);
     }
 }

@@ -126,6 +126,30 @@ void main() {
   );
 
   test(
+    'bridge imports OSC color overrides',
+    () {
+      final terminal = Terminal()..resize(20, 2);
+      final core = RustTerminalCore.open(
+        columns: 20,
+        rows: 2,
+        libraryPath: path,
+      );
+      final bridge = RustTerminalBridge(core: core, terminal: terminal);
+      try {
+        bridge.write(utf8.encode(
+          '\x1b]10;#112233\x1b\\\x1b]4;2;rgb:11/22/33\x1b\\',
+        ));
+        expect(terminal.foregroundOverride, 0x112233);
+        expect(terminal.paletteOverrides[2], 0x112233);
+      } finally {
+        bridge.close();
+        core.close();
+      }
+    },
+    skip: available ? false : 'run cargo build --release before this ABI test',
+  );
+
+  test(
     'programs write the clipboard through OSC 52 but cannot read it',
     () {
       final written = <String>[];

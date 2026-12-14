@@ -366,6 +366,17 @@ class RustTerminalCore {
             'ssterm_terminal_modify_other_keys',
           );
     }
+    if (_library.providesSymbol('ssterm_terminal_color_epoch') &&
+        _library.providesSymbol('ssterm_terminal_color_overrides')) {
+      _colorEpoch = _library
+          .lookupFunction<_Uint64ValueNative, _Uint64ValueDart>(
+            'ssterm_terminal_color_epoch',
+          );
+      _colorOverrides = _library
+          .lookupFunction<_ColorOverridesNative, _ColorOverridesDart>(
+            'ssterm_terminal_color_overrides',
+          );
+    }
   }
 
   final DynamicLibrary _library;
@@ -390,6 +401,8 @@ class RustTerminalCore {
   _HyperlinkDart? _hyperlink;
   _UintValueDart? _kittyKeyboardFlags;
   _UintValueDart? _modifyOtherKeys;
+  _Uint64ValueDart? _colorEpoch;
+  _ColorOverridesDart? _colorOverrides;
   Pointer<Uint8> _inputBuffer = nullptr.cast<Uint8>();
   var _inputCapacity = 0;
   Pointer<Uint8> _responseBuffer = nullptr.cast<Uint8>();
@@ -623,6 +636,29 @@ class RustTerminalCore {
     return _modifyOtherKeys?.call(_handle) ?? 0;
   }
 
+  /// Monotonic counter for OSC 4/10/11/12 color overrides.
+  int get colorEpoch {
+    _ensureOpen();
+    return _colorEpoch?.call(_handle) ?? 0;
+  }
+
+  /// 259 values: palette[256], foreground, background, cursor. `0xffffffff`
+  /// means "use the theme value".
+  List<int>? colorOverrides() {
+    _ensureOpen();
+    final read = _colorOverrides;
+    if (read == null) return null;
+    const count = 259;
+    final output = calloc<Uint32>(count);
+    try {
+      final required = read(_handle, output, count);
+      if (required != count) return null;
+      return List<int>.generate(count, (index) => output[index]);
+    } finally {
+      calloc.free(output);
+    }
+  }
+
   /// The URI for a one-based hyperlink id, or an empty string.
   String hyperlink(int id) {
     _ensureOpen();
@@ -841,6 +877,20 @@ typedef _StringValueNative = Pointer<Utf8> Function(Pointer<Void> handle);
 typedef _StringValueDart = Pointer<Utf8> Function(Pointer<Void> handle);
 typedef _UintValueNative = Uint32 Function(Pointer<Void> handle);
 typedef _UintValueDart = int Function(Pointer<Void> handle);
+typedef _Uint64ValueNative = Uint64 Function(Pointer<Void> handle);
+typedef _Uint64ValueDart = int Function(Pointer<Void> handle);
+typedef _ColorOverridesNative =
+    IntPtr Function(
+      Pointer<Void> handle,
+      Pointer<Uint32> destination,
+      IntPtr destinationCapacity,
+    );
+typedef _ColorOverridesDart =
+    int Function(
+      Pointer<Void> handle,
+      Pointer<Uint32> destination,
+      int destinationCapacity,
+    );
 typedef _HyperlinkCountNative = Uint32 Function(Pointer<Void> handle);
 typedef _HyperlinkCountDart = int Function(Pointer<Void> handle);
 typedef _HyperlinkNative =

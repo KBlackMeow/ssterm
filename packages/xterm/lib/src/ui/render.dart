@@ -61,6 +61,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
           theme: theme,
           textStyle: textStyle,
           textScaler: textScaler,
+          terminal: terminal,
         );
 
   Terminal _terminal;
@@ -68,6 +69,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     if (_terminal == terminal) return;
     if (attached) _terminal.removeListener(_onTerminalChange);
     _terminal = terminal;
+    _painter.terminal = terminal;
     _clearLineLayers();
     if (attached) _terminal.addListener(_onTerminalChange);
     _resizeTerminalIfNeeded();

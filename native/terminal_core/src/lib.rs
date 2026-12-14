@@ -203,6 +203,11 @@ pub struct TerminalCore {
     clipboard: Vec<u8>,
     background_rgb: u32,
     foreground_rgb: u32,
+    palette_overrides: [u32; 256],
+    foreground_override: u32,
+    background_override: u32,
+    cursor_override: u32,
+    color_epoch: u64,
     width_legacy: bool,
     ambiguous_double_width: bool,
     title: CString,
@@ -309,6 +314,11 @@ impl TerminalCore {
             clipboard: Vec::new(),
             background_rgb: 0x1e1e1e,
             foreground_rgb: 0xcccccc,
+            palette_overrides: [u32::MAX; 256],
+            foreground_override: u32::MAX,
+            background_override: u32::MAX,
+            cursor_override: u32::MAX,
+            color_epoch: 0,
             width_legacy: false,
             ambiguous_double_width: false,
             title: CString::default(),
@@ -1511,6 +1521,11 @@ impl TerminalCore {
         self.alt_kitty_keyboard_flags = 0;
         self.alt_kitty_keyboard_stack.clear();
         self.alt_modify_other_keys = 0;
+        self.palette_overrides.fill(u32::MAX);
+        self.foreground_override = u32::MAX;
+        self.background_override = u32::MAX;
+        self.cursor_override = u32::MAX;
+        self.color_epoch = self.color_epoch.wrapping_add(1);
         self.reset_saved_cursor();
         self.reset_alt_saved_cursor();
         self.response.clear();
@@ -1804,6 +1819,73 @@ impl TerminalCore {
         self.active_hyperlink = id;
     }
 
+    fn set_palette_override(&mut self, index: usize, rgb: u32) {
+        if index < self.palette_overrides.len() {
+            self.palette_overrides[index] = rgb & 0x00ff_ffff;
+            self.color_epoch = self.color_epoch.wrapping_add(1);
+        }
+    }
+
+    fn reset_palette_override(&mut self, index: usize) {
+        if index < self.palette_overrides.len() {
+            self.palette_overrides[index] = u32::MAX;
+            self.color_epoch = self.color_epoch.wrapping_add(1);
+        }
+    }
+
+    fn set_dynamic_color(&mut self, code: &str, rgb: Option<u32>) {
+        let target = match code {
+            "10" => &mut self.foreground_override,
+            "11" => &mut self.background_override,
+            "12" => &mut self.cursor_override,
+            _ => return,
+        };
+        *target = rgb.unwrap_or(u32::MAX);
+        self.color_epoch = self.color_epoch.wrapping_add(1);
+    }
+
+    fn active_foreground(&self) -> u32 {
+        if self.foreground_override == u32::MAX {
+            self.foreground_rgb
+        } else {
+            self.foreground_override
+        }
+    }
+
+    fn active_background(&self) -> u32 {
+        if self.background_override == u32::MAX {
+            self.background_rgb
+        } else {
+            self.background_override
+        }
+    }
+
+    fn active_cursor(&self) -> u32 {
+        if self.cursor_override == u32::MAX {
+            self.active_foreground()
+        } else {
+            self.cursor_override
+        }
+    }
+
+    fn respond_osc_color(&mut self, code: &str, rgb: u32, terminator: u8) {
+        let red = (rgb >> 16) & 0xff;
+        let green = (rgb >> 8) & 0xff;
+        let blue = rgb & 0xff;
+        self.response.extend_from_slice(
+            format!(
+                "\x1b]{code};rgb:{0:02x}{0:02x}/{1:02x}{1:02x}/{2:02x}{2:02x}",
+                red, green, blue
+            )
+            .as_bytes(),
+        );
+        if terminator == 0x07 {
+            self.response.push(0x07);
+        } else {
+            self.response.extend_from_slice(b"\x1b\\");
+        }
+    }
+
     fn finish_osc(&mut self, terminator: u8) {
         let data = std::mem::take(&mut self.osc);
         // The parser stops collecting at the limit, so this may be incomplete.
@@ -1811,8 +1893,9 @@ impl TerminalCore {
         let Ok(text) = std::str::from_utf8(&data) else {
             return;
         };
-        let Some((code, value)) = text.split_once(';') else {
-            return;
+        let (code, value) = match text.split_once(';') {
+            Some((code, value)) => (code, value),
+            None => (text, ""),
         };
         match code {
             "0" | "1" | "2" => {
@@ -1827,39 +1910,70 @@ impl TerminalCore {
                     self.cwd_changed = true;
                 }
             }
-            "10" if value == "?" => {
-                let red = (self.foreground_rgb >> 16) & 0xff;
-                let green = (self.foreground_rgb >> 8) & 0xff;
-                let blue = self.foreground_rgb & 0xff;
-                self.response.extend_from_slice(
-                    format!(
-                        "\x1b]10;rgb:{0:02x}{0:02x}/{1:02x}{1:02x}/{2:02x}{2:02x}",
-                        red, green, blue
-                    )
-                    .as_bytes(),
-                );
-                if terminator == 0x07 {
-                    self.response.push(0x07);
-                } else {
-                    self.response.extend_from_slice(b"\x1b\\");
+            "10" | "11" | "12" => {
+                if value == "?" {
+                    let rgb = match code {
+                        "10" => self.active_foreground(),
+                        "11" => self.active_background(),
+                        _ => self.active_cursor(),
+                    };
+                    self.respond_osc_color(code, rgb, terminator);
+                } else if let Some(rgb) = parse_osc_color(value.split(';').next().unwrap_or("")) {
+                    self.set_dynamic_color(code, Some(rgb));
                 }
             }
-            "11" if value == "?" => {
-                let red = (self.background_rgb >> 16) & 0xff;
-                let green = (self.background_rgb >> 8) & 0xff;
-                let blue = self.background_rgb & 0xff;
-                self.response.extend_from_slice(
-                    format!(
-                        "\x1b]11;rgb:{0:02x}{0:02x}/{1:02x}{1:02x}/{2:02x}{2:02x}",
-                        red, green, blue
-                    )
-                    .as_bytes(),
-                );
-                if terminator == 0x07 {
-                    self.response.push(0x07);
-                } else {
-                    self.response.extend_from_slice(b"\x1b\\");
+            "110" | "111" | "112" => {
+                let target = match code {
+                    "110" => "10",
+                    "111" => "11",
+                    _ => "12",
+                };
+                self.set_dynamic_color(target, None);
+            }
+            "4" => {
+                let mut rest = value;
+                loop {
+                    let Some((index_text, after)) = rest.split_once(';') else {
+                        break;
+                    };
+                    let (spec, next) = match after.split_once(';') {
+                        Some((spec, next)) => (spec, Some(next)),
+                        None => (after, None),
+                    };
+                    if let Ok(index) = index_text.parse::<usize>() {
+                        if spec == "?" {
+                            if let Some(rgb) = self
+                                .palette_overrides
+                                .get(index)
+                                .copied()
+                                .filter(|rgb| *rgb != u32::MAX)
+                            {
+                                self.respond_osc_color(&format!("4;{index}"), rgb, terminator);
+                            }
+                        } else if let Some(rgb) = parse_osc_color(spec) {
+                            self.set_palette_override(index, rgb);
+                        }
+                    }
+                    match next {
+                        Some(next) if !next.is_empty() => rest = next,
+                        _ => break,
+                    }
                 }
+            }
+            "104" => {
+                if value.is_empty() {
+                    self.palette_overrides.fill(u32::MAX);
+                } else {
+                    for index in value
+                        .split(';')
+                        .filter_map(|part| part.parse::<usize>().ok())
+                    {
+                        if let Some(slot) = self.palette_overrides.get_mut(index) {
+                            *slot = u32::MAX;
+                        }
+                    }
+                }
+                self.color_epoch = self.color_epoch.wrapping_add(1);
             }
             "52" if !truncated => self.request_clipboard_write(value),
             "8" if !truncated => {
@@ -2798,6 +2912,47 @@ impl TerminalCore {
     }
 }
 
+fn parse_osc_color(value: &str) -> Option<u32> {
+    fn component(value: &str) -> Option<u32> {
+        if value.is_empty() || value.len() > 4 {
+            return None;
+        }
+        let parsed = u32::from_str_radix(value, 16).ok()?;
+        let max = (1u32 << (value.len() * 4)) - 1;
+        Some((parsed * 255 + max / 2) / max)
+    }
+
+    let value = value.trim();
+    if let Some(rgb) = value.strip_prefix("rgb:") {
+        let parts: Vec<&str> = rgb.split('/').collect();
+        if parts.len() != 3 {
+            return None;
+        }
+        return Some(
+            (component(parts[0])? << 16) | (component(parts[1])? << 8) | component(parts[2])?,
+        );
+    }
+    if let Some(hex) = value.strip_prefix('#') {
+        if hex.len() == 3 || hex.len() == 6 || hex.len() == 12 {
+            let stride = hex.len() / 3;
+            let parse = |offset: usize| -> Option<u32> {
+                if stride == 4 {
+                    component(&hex[offset..offset + 4])
+                } else if stride == 2 {
+                    u8::from_str_radix(&hex[offset..offset + 2], 16)
+                        .ok()
+                        .map(u32::from)
+                } else {
+                    let digit = u8::from_str_radix(&hex[offset..offset + 1], 16).ok()?;
+                    Some(u32::from(digit) * 17)
+                }
+            };
+            return Some((parse(0)? << 16) | (parse(stride)? << 8) | parse(stride * 2)?);
+        }
+    }
+    None
+}
+
 fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut output = String::with_capacity(bytes.len() * 2);
@@ -3324,6 +3479,38 @@ pub unsafe extern "C" fn ssterm_terminal_modify_other_keys(terminal: *const Term
     terminal
         .as_ref()
         .map_or(0, |value| u32::from(value.modify_other_keys))
+}
+#[no_mangle]
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
+pub unsafe extern "C" fn ssterm_terminal_color_epoch(terminal: *const TerminalCore) -> u64 {
+    terminal.as_ref().map_or(0, |value| value.color_epoch)
+}
+#[no_mangle]
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
+/// `destination` must be writable for 259 uint32 values when non-null.
+/// The first 256 entries are palette overrides, followed by foreground,
+/// background and cursor overrides. `u32::MAX` means "use the theme value".
+pub unsafe extern "C" fn ssterm_terminal_color_overrides(
+    terminal: *const TerminalCore,
+    destination: *mut u32,
+    capacity: usize,
+) -> usize {
+    const REQUIRED: usize = 259;
+    let Some(terminal) = terminal.as_ref() else {
+        return REQUIRED;
+    };
+    if !destination.is_null() && capacity >= REQUIRED {
+        let output = std::slice::from_raw_parts_mut(destination, REQUIRED);
+        output[..256].copy_from_slice(&terminal.palette_overrides);
+        output[256] = terminal.foreground_override;
+        output[257] = terminal.background_override;
+        output[258] = terminal.cursor_override;
+    }
+    REQUIRED
 }
 
 #[cfg(test)]
@@ -4158,6 +4345,26 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
         terminal.feed(b"\x1b[>1u");
         terminal.feed(b"\x1b[?1049l");
         assert_eq!(terminal.kitty_keyboard_flags, 5);
+    }
+
+    #[test]
+    fn tracks_osc_palette_and_dynamic_color_overrides() {
+        let mut terminal = TerminalCore::new(10, 2);
+        terminal.feed(b"\x1b]10;#ff0000\x1b\\");
+        assert_eq!(terminal.active_foreground(), 0xff0000);
+        terminal.response.clear();
+        terminal.feed(b"\x1b]10;?\x1b\\");
+        assert_eq!(terminal.response, b"\x1b]10;rgb:ffff/0000/0000\x1b\\");
+        terminal.feed(b"\x1b]110\x1b\\");
+        assert_eq!(terminal.active_foreground(), terminal.foreground_rgb);
+
+        terminal.feed(b"\x1b]4;1;rgb:00/ff/00\x1b\\");
+        assert_eq!(terminal.palette_overrides[1], 0x00ff00);
+        terminal.response.clear();
+        terminal.feed(b"\x1b]4;1;?\x1b\\");
+        assert_eq!(terminal.response, b"\x1b]4;1;rgb:0000/ffff/0000\x1b\\");
+        terminal.feed(b"\x1b]104;1\x1b\\");
+        assert_eq!(terminal.palette_overrides[1], u32::MAX);
     }
 
     #[test]

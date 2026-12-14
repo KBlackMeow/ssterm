@@ -11,9 +11,18 @@ class TerminalPainter {
     required TerminalTheme theme,
     required TerminalStyle textStyle,
     required TextScaler textScaler,
+    Terminal? terminal,
   })  : _textStyle = textStyle,
         _theme = theme,
-        _textScaler = textScaler;
+        _textScaler = textScaler,
+        _terminal = terminal;
+
+  Terminal? _terminal;
+
+  set terminal(Terminal? value) {
+    if (identical(_terminal, value)) return;
+    _terminal = value;
+  }
 
   /// A lookup table from terminal colors to Flutter colors.
   late var _colorPalette = PaletteBuilder(_theme).build();
@@ -86,7 +95,7 @@ class TerminalPainter {
     bool hasFocus = true,
   }) {
     final paint = Paint()
-      ..color = _theme.cursor
+      ..color = _cursorColor()
       ..strokeWidth = 1;
 
     if (!hasFocus) {
@@ -588,13 +597,34 @@ class TerminalPainter {
     }
   }
 
+  Color _paletteColor(int index) {
+    final override = _terminal?.paletteOverrides[index];
+    if (override != null) return Color(override | 0xFF000000);
+    return _colorPalette[index];
+  }
+
+  Color _foregroundColor() {
+    final override = _terminal?.foregroundOverride;
+    return override == null ? _theme.foreground : Color(override | 0xFF000000);
+  }
+
+  Color _backgroundColor() {
+    final override = _terminal?.backgroundOverride;
+    return override == null ? _theme.background : Color(override | 0xFF000000);
+  }
+
+  Color _cursorColor() {
+    final override = _terminal?.cursorOverride;
+    return override == null ? _theme.cursor : Color(override | 0xFF000000);
+  }
+
   Color _resolveUnderlineColor(int cellColor) {
     final colorType = cellColor & CellColor.typeMask;
     final colorValue = cellColor & CellColor.valueMask;
     switch (colorType) {
       case CellColor.named:
       case CellColor.palette:
-        return _colorPalette[colorValue];
+        return _paletteColor(colorValue);
       case CellColor.rgb:
       default:
         return Color(colorValue | 0xFF000000);
@@ -632,10 +662,10 @@ class TerminalPainter {
 
     switch (colorType) {
       case CellColor.normal:
-        return _theme.foreground;
+        return _foregroundColor();
       case CellColor.named:
       case CellColor.palette:
-        return _colorPalette[colorValue];
+        return _paletteColor(colorValue);
       case CellColor.rgb:
       default:
         return Color(colorValue | 0xFF000000);
@@ -651,10 +681,10 @@ class TerminalPainter {
 
     switch (colorType) {
       case CellColor.normal:
-        return _theme.background;
+        return _backgroundColor();
       case CellColor.named:
       case CellColor.palette:
-        return _colorPalette[colorValue];
+        return _paletteColor(colorValue);
       case CellColor.rgb:
       default:
         return Color(colorValue | 0xFF000000);
