@@ -1024,6 +1024,37 @@ impl TerminalCore {
                 }
             }
             b'p' if self.csi_intermediate == b'!' && self.csi_prefix == 0 => self.soft_reset(),
+            b'p' if self.csi_intermediate == b'$' => {
+                let mode = self.params.first().copied().unwrap_or(0);
+                let (private, state) = if self.csi_prefix == b'?' {
+                    (true, self.dec_mode_state(mode))
+                } else if self.csi_prefix == 0 {
+                    (
+                        false,
+                        match mode {
+                            4 => Some(self.insert_mode),
+                            20 => Some(self.line_feed_mode),
+                            _ => None,
+                        },
+                    )
+                } else {
+                    (false, None)
+                };
+                let value = match state {
+                    Some(true) => 1,
+                    Some(false) => 2,
+                    None => 0,
+                };
+                let marker = if private { "?" } else { "" };
+                self.response
+                    .extend_from_slice(format!("\x1b[{marker}{mode};{value}$y").as_bytes());
+            }
+            b'c' if self.csi_prefix == b'>' => {
+                self.response.extend_from_slice(b"\x1b[>0;10;0c");
+            }
+            b'c' if self.csi_prefix == b'=' => {
+                self.response.extend_from_slice(b"\x1bP!|00000000\x1b\\");
+            }
             b'c' if self.csi_prefix == 0 && self.parameter(0, 0) == 0 => {
                 // Keep this conservative and aligned with the Dart terminal.
                 // Advertising graphics, printer, locator, or rectangular-edit
@@ -1481,6 +1512,54 @@ impl TerminalCore {
         }
     }
 
+    fn dec_mode_state(&self, mode: u16) -> Option<bool> {
+        Some(match mode {
+            1 => self.cursor_keys_mode,
+            5 => self.reverse_display_mode,
+            6 => self.origin_mode,
+            7 => self.auto_wrap,
+            9 => self.mouse_mode == 1,
+            12 => self.cursor_blink_mode,
+            25 => self.cursor_visible_mode,
+            47 | 1047 | 1049 => self.using_alt,
+            1000 => self.mouse_mode == 2,
+            1002 => self.mouse_mode == 3,
+            1003 => self.mouse_mode == 4,
+            1004 => self.report_focus_mode,
+            1005 => self.mouse_report_mode == 1,
+            1006 => self.mouse_report_mode == 2,
+            1007 => self.alt_buffer_mouse_scroll_mode,
+            1015 => self.mouse_report_mode == 3,
+            2004 => self.bracketed_paste_mode,
+            2026 => self.synchronized_output_mode,
+            _ => return None,
+        })
+    }
+
+    fn sgr_string(&self) -> String {
+        let mut parts = vec!["0".to_owned()];
+        let attributes = self.cursor_style.attributes;
+        for (bit, code) in [
+            (ATTR_BOLD, "1"),
+            (ATTR_FAINT, "2"),
+            (ATTR_ITALIC, "3"),
+            (ATTR_UNDERLINE, "4"),
+            (ATTR_BLINK, "5"),
+            (ATTR_INVERSE, "7"),
+            (ATTR_INVISIBLE, "8"),
+            (ATTR_STRIKETHROUGH, "9"),
+            (ATTR_OVERLINE, "53"),
+        ] {
+            if attributes & bit != 0 {
+                parts.push(code.to_owned());
+            }
+        }
+        push_sgr_color(&mut parts, 30, self.cursor_style.foreground);
+        push_sgr_color(&mut parts, 40, self.cursor_style.background);
+        push_sgr_color(&mut parts, 58, self.cursor_style.underline_color);
+        format!("{}m", parts.join(";"))
+    }
+
     fn finish_osc(&mut self, terminator: u8) {
         let data = std::mem::take(&mut self.osc);
         // The parser stops collecting at the limit, so this may be incomplete.
@@ -1569,14 +1648,62 @@ impl TerminalCore {
 
     fn finish_dcs(&mut self) {
         let data = std::mem::take(&mut self.dcs);
+
+        // DECRQSS: DCS $ q Pt ST. Reply with DCS 1 $ r <status string> ST
+        // for the queries whose state this core actually owns.
+        if let Some(query) = data.strip_prefix(b"$q") {
+            let reply = match query {
+                b"m" => Some(self.sgr_string()),
+                b"\"q" => Some(format!("{}\"q", u8::from(self.protected_mode))),
+                b" q" => Some(format!("{} q", self.cursor_shape)),
+                b"r" => Some(format!(
+                    "{};{}r",
+                    self.margin_top + 1,
+                    self.margin_bottom + 1
+                )),
+                _ => None,
+            };
+            match reply {
+                Some(reply) => {
+                    self.response.extend_from_slice(b"\x1bP1$r");
+                    self.response.extend_from_slice(reply.as_bytes());
+                    self.response.extend_from_slice(b"\x1b\\");
+                }
+                None => self.response.extend_from_slice(b"\x1bP0$r\x1b\\"),
+            }
+            return;
+        }
+
         let Some(query) = data.strip_prefix(b"+q") else {
             return;
         };
-        if query == b"696e646e" {
-            self.response
-                .extend_from_slice(b"\x1bP1+r696e646e=1b5b257031256453\x1b\\");
-        } else {
+        let Ok(names) = std::str::from_utf8(query) else {
             self.response.extend_from_slice(b"\x1bP0+r\x1b\\");
+            return;
+        };
+        let mut pairs = Vec::new();
+        for name in names.split(';') {
+            if name.is_empty() {
+                continue;
+            }
+            // XTGETTCAP names are hex-encoded termcap/terminfo capabilities.
+            let value = match name.to_ascii_lowercase().as_str() {
+                "696e646e" => Some("\x1b[%p1%dS"), // indn
+                "544e" => Some("xterm-256color"),  // TN
+                "436f" => Some("256"),             // Co
+                "636f6c6f7273" => Some("256"),     // colors
+                "524742" => Some("8/8/8"),         // RGB
+                _ => None,
+            };
+            if let Some(value) = value {
+                pairs.push(format!("{name}={}", hex_encode(value.as_bytes())));
+            }
+        }
+        if pairs.is_empty() {
+            self.response.extend_from_slice(b"\x1bP0+r\x1b\\");
+        } else {
+            self.response
+                .extend_from_slice(format!("\x1bP1+r{}\x1b\\", pairs.join(";")).as_bytes());
         }
     }
 
@@ -2409,6 +2536,46 @@ impl TerminalCore {
             previous_width = cell.width;
         }
         text.trim_end().to_owned()
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0xf) as usize] as char);
+    }
+    output
+}
+
+fn push_sgr_color(parts: &mut Vec<String>, selector: u32, color: u32) {
+    if color == 0 {
+        return;
+    }
+    let value = color & 0x1ff_ffff;
+    match color & 0xfe00_0000 {
+        COLOR_NAMED => {
+            if selector == 58 {
+                parts.push(format!("58;5;{value}"));
+            } else if value < 8 {
+                parts.push((selector + value).to_string());
+            } else {
+                parts.push((selector + 60 + value - 8).to_string());
+            }
+        }
+        COLOR_PALETTE => {
+            let base = if selector == 30 { 38 } else { selector };
+            parts.push(format!("{base};5;{value}"));
+        }
+        COLOR_RGB => {
+            let base = if selector == 30 { 38 } else { selector };
+            let red = (value >> 16) & 0xff;
+            let green = (value >> 8) & 0xff;
+            let blue = value & 0xff;
+            parts.push(format!("{base};2;{red};{green};{blue}"));
+        }
+        _ => {}
     }
 }
 
@@ -3527,6 +3694,50 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
         assert_eq!(snapshot.mouse_mode, 4);
         assert_eq!(snapshot.mouse_report_mode, 2);
         assert_eq!(terminal.response, b"\x1b[?0u\x1b[?1;2c");
+    }
+
+    #[test]
+    fn answers_secondary_tertiary_device_attributes_and_mode_queries() {
+        let mut terminal = TerminalCore::new(10, 2);
+        terminal.feed(b"\x1b[>c\x1b[=c\x1b[?7l\x1b[?2004h\x1b[?999$p");
+        assert_eq!(
+            terminal.response,
+            b"\x1b[>0;10;0c\x1bP!|00000000\x1b\\\x1b[?999;0$y"
+        );
+
+        terminal.response.clear();
+        terminal.feed(b"\x1b[?7$p\x1b[?2004$p");
+        assert_eq!(terminal.response, b"\x1b[?7;2$y\x1b[?2004;1$y");
+    }
+
+    #[test]
+    fn answers_decqss_with_current_state() {
+        let mut terminal = TerminalCore::new(80, 24);
+        terminal
+            .feed(b"\x1b[1\"q\x1b[5 q\x1bP$qr\x1b\\\x1bP$q\"q\x1b\\\x1bP$q q\x1b\\\x1bP$qm\x1b\\");
+        assert_eq!(
+            terminal.response,
+            b"\x1bP1$r1;24r\x1b\\\x1bP1$r1\"q\x1b\\\x1bP1$r5 q\x1b\\\x1bP1$r0m\x1b\\"
+        );
+    }
+
+    #[test]
+    fn answers_xtgettcap_for_common_capabilities() {
+        let mut terminal = TerminalCore::new(10, 2);
+        terminal.feed(b"\x1bP+q544e\x1b\\\x1bP+q436f\x1b\\\x1bP+q696e646e\x1b\\");
+        assert_eq!(
+            terminal.response,
+            concat!(
+                "\x1bP1+r544e=787465726d2d323536636f6c6f72\x1b\\",
+                "\x1bP1+r436f=323536\x1b\\",
+                "\x1bP1+r696e646e=1b5b257031256453\x1b\\"
+            )
+            .as_bytes()
+        );
+
+        terminal.response.clear();
+        terminal.feed(b"\x1bP+q787878\x1b\\");
+        assert_eq!(terminal.response, b"\x1bP0+r\x1b\\");
     }
 
     #[test]
