@@ -352,6 +352,11 @@ void main() {
         ['abcdef', '\x1b[1;3H', '\x1b[2X'],
         ['abcdef', '\x1b[2G', 'Z'],
         ['abcdef', '\x1b[1;4H', '\x1b7', 'X', '\x1b8', '!'],
+        // Per-screen DECSC slots: the inner save inside the alternate screen
+        // must not replace the cursor `?1049l` restores on the main screen.
+        ['abc\r\ndef', '\x1b[2;2H\x1b[s\x1b[?1049h\x1b[s\x1b[HX\x1b[u\x1b[?1049lY'],
+        // REP repeats the preceding graphic character.
+        ['ab', '\x1b[3b'],
         ['one', '\x1bD', 'two', '\x1bE', 'three'],
         ['one\r\ntwo\r\nthree', '\x1b[2;3r', '\x1b[3;1H', '\n'],
         ['one\r\ntwo\r\nthree', '\x1b[2;3r', '\x1b[2;1H', '\x1b[L'],
