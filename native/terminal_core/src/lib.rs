@@ -2158,31 +2158,88 @@ impl TerminalCore {
             // text that was wrapped for a temporary side-by-side split.
             let soft_wrapped = source.first().is_some_and(|cell| cell.reserved[0] & 1 != 0);
             if !soft_wrapped || source_row + 1 == source_row_count {
-                let chunk_count = max(1, (logical.len() + columns - 1) / columns);
                 let output_start = reflowed.len();
-                for chunk in 0..chunk_count {
-                    let mut target = vec![TerminalCell::default(); columns];
-                    let start = chunk * columns;
-                    let end = min(start + columns, logical.len());
-                    if start < end {
-                        target[..end - start].copy_from_slice(&logical[start..end]);
+                let mut row = Vec::<TerminalCell>::with_capacity(columns);
+                let mut index = 0usize;
+                let mut cursor_position: Option<(usize, usize)> = None;
+                while index < logical.len() {
+                    let mut cell = logical[index];
+                    let mut advance = 1usize;
+                    if cell.width == 2 {
+                        // Keep a double-width glyph and its placeholder on the
+                        // same reflowed row; splitting them leaves a stray
+                        // half-cell at the right edge and an orphan at the left
+                        // edge of the next row.
+                        if index + 1 < logical.len() && logical[index + 1].width == 0 {
+                            advance = 2;
+                        } else {
+                            cell.width = 1;
+                        }
+                    } else if cell.width == 0 {
+                        // A continuation cell without its leading half is not
+                        // renderable on its own; keep it as a blank cell.
+                        cell.codepoint = 0;
+                        cell.width = 1;
                     }
-                    // Wrap metadata belongs to the row that continues into
-                    // the next row. Do not carry old markers into a new
-                    // layout, or a later resize will join hard line breaks.
-                    for cell in &mut target {
+                    let mut cell_width = if cell.width == 2 { 2 } else { 1 };
+                    if cell_width > columns {
+                        cell.width = 1;
+                        cell_width = 1;
+                        advance = 1;
+                    }
+                    if row.len() + cell_width > columns {
+                        row.resize(columns, TerminalCell::default());
+                        for cell in &mut row {
+                            cell.reserved[0] &= !1;
+                            cell.reserved[1] = 0;
+                        }
+                        reflowed.push(row);
+                        row = Vec::with_capacity(columns);
+                    }
+                    let column = row.len();
+                    if let Some(offset) = logical_cursor_offset {
+                        if offset == index {
+                            cursor_position = Some((reflowed.len(), column));
+                        } else if advance == 2 && offset == index + 1 {
+                            cursor_position = Some((reflowed.len(), column + 1));
+                        }
+                    }
+                    row.push(cell);
+                    if advance == 2 {
+                        row.push(logical[index + 1]);
+                    }
+                    index += advance;
+                    if row.len() == columns {
+                        for cell in &mut row {
+                            cell.reserved[0] &= !1;
+                            cell.reserved[1] = 0;
+                        }
+                        reflowed.push(row);
+                        row = Vec::with_capacity(columns);
+                    }
+                }
+                if !row.is_empty() {
+                    row.resize(columns, TerminalCell::default());
+                    for cell in &mut row {
                         cell.reserved[0] &= !1;
                         cell.reserved[1] = 0;
                     }
-                    if chunk + 1 < chunk_count {
-                        target[0].reserved[0] |= 1;
-                    }
-                    reflowed.push(target);
+                    reflowed.push(row);
+                } else if reflowed.len() == output_start {
+                    // An empty logical line still occupies a screen row.
+                    reflowed.push(vec![TerminalCell::default(); columns]);
                 }
-                if let Some(offset) = logical_cursor_offset.take() {
-                    cursor_row = output_start + offset / columns;
-                    cursor_col = offset % columns;
+                // Every row but the last in this run is a soft-wrap
+                // continuation. Clear stale markers on the final row.
+                let run_end = reflowed.len() - 1;
+                for target in &mut reflowed[output_start..run_end] {
+                    target[0].reserved[0] |= 1;
                 }
+                if let Some((row, column)) = cursor_position {
+                    cursor_row = row;
+                    cursor_col = column;
+                }
+                logical_cursor_offset = None;
                 logical.clear();
             }
         }
@@ -3762,6 +3819,23 @@ mod alt_screen_resize_tests {
         terminal.feed(b"\x1b[?1049h\x1b[u");
         assert_eq!(terminal.cursor_row, 0);
         assert_eq!(terminal.cursor_col, 0);
+    }
+
+    #[test]
+    fn reflow_never_splits_a_double_width_glyph_across_rows() {
+        let mut terminal = TerminalCore::with_scrollback(6, 3, 8);
+        terminal.feed("abc中".as_bytes());
+        assert_eq!(terminal.row_text(0), "abc中");
+
+        terminal.resize(4, 3);
+        assert_eq!(terminal.row_text(0), "abc");
+        assert_eq!(terminal.row_text(1), "中");
+        assert_eq!(terminal.cells[4].width, 2);
+        assert_eq!(terminal.cells[5].width, 0);
+
+        terminal.resize(6, 3);
+        assert_eq!(terminal.row_text(0), "abc中");
+        assert_eq!(terminal.row_text(1), "");
     }
 
     #[test]
