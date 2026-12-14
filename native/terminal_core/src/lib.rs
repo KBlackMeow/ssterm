@@ -829,6 +829,66 @@ impl TerminalCore {
         }
     }
 
+    fn shift_row_left(&mut self, row: usize, amount: usize) {
+        let start = self.index(row, 0);
+        let amount = min(amount, self.columns);
+        if amount == 0 {
+            return;
+        }
+        self.cells
+            .copy_within(start + amount..start + self.columns, start);
+        let cell = self.erase_cell();
+        self.cells[start + self.columns - amount..start + self.columns].fill(cell);
+        self.cells[start].reserved[0] &= !1;
+        self.normalize_row(row);
+    }
+
+    fn shift_row_right(&mut self, row: usize, amount: usize) {
+        let start = self.index(row, 0);
+        let amount = min(amount, self.columns);
+        if amount == 0 {
+            return;
+        }
+        self.cells
+            .copy_within(start..start + self.columns - amount, start + amount);
+        let cell = self.erase_cell();
+        self.cells[start..start + amount].fill(cell);
+        self.cells[start].reserved[0] &= !1;
+        self.normalize_row(row);
+    }
+
+    fn shift_left(&mut self, amount: usize) {
+        for row in self.margin_top..=self.margin_bottom {
+            self.shift_row_left(row, amount);
+        }
+        self.dirty_start = min(self.dirty_start, self.margin_top);
+        self.dirty_end = max(self.dirty_end, self.margin_bottom);
+    }
+
+    fn shift_right(&mut self, amount: usize) {
+        for row in self.margin_top..=self.margin_bottom {
+            self.shift_row_right(row, amount);
+        }
+        self.dirty_start = min(self.dirty_start, self.margin_top);
+        self.dirty_end = max(self.dirty_end, self.margin_bottom);
+    }
+
+    fn back_index(&mut self) {
+        if self.cursor_col == 0 {
+            self.shift_right(1);
+        } else {
+            self.cursor_col -= 1;
+        }
+    }
+
+    fn forward_index(&mut self) {
+        if self.cursor_col + 1 >= self.columns {
+            self.shift_left(1);
+        } else {
+            self.cursor_col += 1;
+        }
+    }
+
     fn parameter(&self, position: usize, fallback: usize) -> usize {
         self.params
             .get(position)
@@ -847,6 +907,7 @@ impl TerminalCore {
             self.rows - 1
         };
         match final_byte {
+            b'A' if self.csi_intermediate == b' ' => self.shift_right(amount),
             b'A' => self.cursor_row = max(self.cursor_row.saturating_sub(amount), row_top),
             b'B' | b'e' => self.cursor_row = min(self.cursor_row + amount, row_bottom),
             b'C' => self.cursor_col = min(self.cursor_col + amount, self.columns - 1),
@@ -942,17 +1003,32 @@ impl TerminalCore {
                     }
                 }
             }
-            b'@' => self.insert_blank_chars(amount),
+            b'@' if self.csi_intermediate == 0 && self.csi_prefix == 0 => {
+                self.insert_blank_chars(amount)
+            }
+            b'@' if self.csi_intermediate == b' ' => self.shift_left(amount),
             b'P' => self.delete_chars(amount),
             b'X' => self.erase_chars(amount),
             b'L' => self.insert_lines(amount),
             b'M' => self.delete_lines(amount),
-            b'S' => {
+            b'S' if self.csi_prefix == 0
+                && self.csi_intermediate == 0
+                && self.params.len() <= 1 =>
+            {
                 for _ in 0..amount {
                     self.scroll_up_region(self.margin_top, self.margin_bottom);
                 }
             }
-            b'T' => {
+            b'T' if self.csi_prefix == 0
+                && self.csi_intermediate == 0
+                && self.params.len() <= 1 =>
+            {
+                for _ in 0..amount {
+                    self.scroll_down_region(self.margin_top, self.margin_bottom);
+                }
+            }
+            b'^' if self.csi_prefix == 0 && self.csi_intermediate == 0 => {
+                // ECMA-48 SD; VT420 spells this T.
                 for _ in 0..amount {
                     self.scroll_down_region(self.margin_top, self.margin_bottom);
                 }
@@ -1934,6 +2010,14 @@ impl TerminalCore {
                     b'E' => {
                         self.line_feed();
                         self.cursor_col = 0;
+                        self.state = ParseState::Ground;
+                    }
+                    b'6' => {
+                        self.back_index();
+                        self.state = ParseState::Ground;
+                    }
+                    b'9' => {
+                        self.forward_index();
                         self.state = ParseState::Ground;
                     }
                     b'M' => {
@@ -3304,6 +3388,44 @@ mod tests {
         for column in 0..20 {
             assert_eq!(terminal.tab_stops[column], column % 8 == 0);
         }
+    }
+
+    #[test]
+    fn shift_columns_and_ecma_scroll_down() {
+        let mut terminal = TerminalCore::new(5, 2);
+        terminal.feed(b"abcde\r\nfghij");
+        terminal.feed(b"\x1b[2 @");
+        assert_eq!(terminal.row_text(0), "cde");
+        assert_eq!(terminal.row_text(1), "hij");
+
+        terminal.feed(b"\x1b[2 A");
+        assert_eq!(terminal.row_text(0), "  cde");
+        assert_eq!(terminal.row_text(1), "  hij");
+    }
+
+    #[test]
+    fn back_and_forward_index_shift_at_the_margins() {
+        let mut terminal = TerminalCore::new(5, 2);
+        terminal.feed(b"abcde\x1b[1;1H\x1b6");
+        assert_eq!(terminal.row_text(0), " abcd");
+        assert_eq!(terminal.cursor_col, 0);
+
+        terminal.feed(b"\x1b[1;5H\x1b9");
+        assert_eq!(terminal.row_text(0), "abcd");
+        assert_eq!(terminal.cursor_col, 4);
+    }
+
+    #[test]
+    fn extended_scroll_sequences_do_not_misfire_on_other_commands() {
+        let mut terminal = TerminalCore::new(5, 3);
+        terminal.feed(b"one\r\ntwo\r\nthree");
+        terminal.feed(b"\x1b[1;2;3;4;5T");
+        assert_eq!(terminal.row_text(0), "one");
+        assert_eq!(terminal.row_text(1), "two");
+
+        terminal.feed(b"\x1b[^");
+        assert_eq!(terminal.row_text(0), "");
+        assert_eq!(terminal.row_text(1), "one");
     }
 
     #[test]
