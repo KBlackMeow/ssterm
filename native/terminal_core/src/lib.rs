@@ -127,12 +127,24 @@ pub struct TerminalCore {
     using_alt: bool,
     alt_cursor_col: usize,
     alt_cursor_row: usize,
+    // DECSC/SCORC keep one saved-cursor slot per screen, like xterm and
+    // iTerm2. The active slot is swapped with the inactive one whenever the
+    // buffers switch; otherwise a save inside the alternate screen would
+    // replace the position `?1049l` must restore on the main screen.
     saved_cursor_col: usize,
     saved_cursor_row: usize,
     saved_cursor_style: CursorStyle,
     saved_g0_dec_graphics: bool,
     saved_g1_dec_graphics: bool,
     saved_use_g1_charset: bool,
+    saved_origin_mode: bool,
+    alt_saved_cursor_col: usize,
+    alt_saved_cursor_row: usize,
+    alt_saved_cursor_style: CursorStyle,
+    alt_saved_g0_dec_graphics: bool,
+    alt_saved_g1_dec_graphics: bool,
+    alt_saved_use_g1_charset: bool,
+    alt_saved_origin_mode: bool,
     tab_stops: Vec<bool>,
     scrollback: Vec<TerminalCell>,
     scrollback_head: usize,
@@ -217,6 +229,14 @@ impl TerminalCore {
             saved_g0_dec_graphics: false,
             saved_g1_dec_graphics: false,
             saved_use_g1_charset: false,
+            saved_origin_mode: false,
+            alt_saved_cursor_col: 0,
+            alt_saved_cursor_row: 0,
+            alt_saved_cursor_style: CursorStyle::default(),
+            alt_saved_g0_dec_graphics: false,
+            alt_saved_g1_dec_graphics: false,
+            alt_saved_use_g1_charset: false,
+            alt_saved_origin_mode: false,
             tab_stops: (0..columns).map(|column| column % 8 == 0).collect(),
             scrollback: vec![TerminalCell::default(); columns.saturating_mul(max_scrollback_rows)],
             scrollback_head: 0,
@@ -1084,6 +1104,26 @@ impl TerminalCore {
         self.dirty_end = self.rows - 1;
     }
 
+    fn reset_saved_cursor(&mut self) {
+        self.saved_cursor_col = 0;
+        self.saved_cursor_row = 0;
+        self.saved_cursor_style = CursorStyle::default();
+        self.saved_g0_dec_graphics = false;
+        self.saved_g1_dec_graphics = false;
+        self.saved_use_g1_charset = false;
+        self.saved_origin_mode = false;
+    }
+
+    fn reset_alt_saved_cursor(&mut self) {
+        self.alt_saved_cursor_col = 0;
+        self.alt_saved_cursor_row = 0;
+        self.alt_saved_cursor_style = CursorStyle::default();
+        self.alt_saved_g0_dec_graphics = false;
+        self.alt_saved_g1_dec_graphics = false;
+        self.alt_saved_use_g1_charset = false;
+        self.alt_saved_origin_mode = false;
+    }
+
     fn save_cursor(&mut self) {
         self.saved_cursor_col = self.cursor_col;
         self.saved_cursor_row = self.cursor_row;
@@ -1091,6 +1131,7 @@ impl TerminalCore {
         self.saved_g0_dec_graphics = self.g0_dec_graphics;
         self.saved_g1_dec_graphics = self.g1_dec_graphics;
         self.saved_use_g1_charset = self.use_g1_charset;
+        self.saved_origin_mode = self.origin_mode;
     }
 
     fn restore_cursor(&mut self) {
@@ -1100,6 +1141,7 @@ impl TerminalCore {
         self.g0_dec_graphics = self.saved_g0_dec_graphics;
         self.g1_dec_graphics = self.saved_g1_dec_graphics;
         self.use_g1_charset = self.saved_use_g1_charset;
+        self.origin_mode = self.saved_origin_mode;
     }
 
     fn soft_reset(&mut self) {
@@ -1135,6 +1177,8 @@ impl TerminalCore {
         self.screen_head = 0;
         self.alt_screen_head = 0;
         self.using_alt = false;
+        self.reset_saved_cursor();
+        self.reset_alt_saved_cursor();
         self.response.clear();
         self.clipboard.clear();
         self.osc.clear();
@@ -1154,6 +1198,25 @@ impl TerminalCore {
         std::mem::swap(&mut self.screen_head, &mut self.alt_screen_head);
         std::mem::swap(&mut self.cursor_col, &mut self.alt_cursor_col);
         std::mem::swap(&mut self.cursor_row, &mut self.alt_cursor_row);
+        std::mem::swap(&mut self.saved_cursor_col, &mut self.alt_saved_cursor_col);
+        std::mem::swap(&mut self.saved_cursor_row, &mut self.alt_saved_cursor_row);
+        std::mem::swap(
+            &mut self.saved_cursor_style,
+            &mut self.alt_saved_cursor_style,
+        );
+        std::mem::swap(
+            &mut self.saved_g0_dec_graphics,
+            &mut self.alt_saved_g0_dec_graphics,
+        );
+        std::mem::swap(
+            &mut self.saved_g1_dec_graphics,
+            &mut self.alt_saved_g1_dec_graphics,
+        );
+        std::mem::swap(
+            &mut self.saved_use_g1_charset,
+            &mut self.alt_saved_use_g1_charset,
+        );
+        std::mem::swap(&mut self.saved_origin_mode, &mut self.alt_saved_origin_mode);
         self.using_alt = true;
         self.mark_all_dirty();
     }
@@ -1166,6 +1229,25 @@ impl TerminalCore {
         std::mem::swap(&mut self.screen_head, &mut self.alt_screen_head);
         std::mem::swap(&mut self.cursor_col, &mut self.alt_cursor_col);
         std::mem::swap(&mut self.cursor_row, &mut self.alt_cursor_row);
+        std::mem::swap(&mut self.saved_cursor_col, &mut self.alt_saved_cursor_col);
+        std::mem::swap(&mut self.saved_cursor_row, &mut self.alt_saved_cursor_row);
+        std::mem::swap(
+            &mut self.saved_cursor_style,
+            &mut self.alt_saved_cursor_style,
+        );
+        std::mem::swap(
+            &mut self.saved_g0_dec_graphics,
+            &mut self.alt_saved_g0_dec_graphics,
+        );
+        std::mem::swap(
+            &mut self.saved_g1_dec_graphics,
+            &mut self.alt_saved_g1_dec_graphics,
+        );
+        std::mem::swap(
+            &mut self.saved_use_g1_charset,
+            &mut self.alt_saved_use_g1_charset,
+        );
+        std::mem::swap(&mut self.saved_origin_mode, &mut self.alt_saved_origin_mode);
         self.using_alt = false;
         self.mark_all_dirty();
     }
@@ -1176,6 +1258,9 @@ impl TerminalCore {
             self.screen_head = 0;
             self.cursor_col = 0;
             self.cursor_row = 0;
+            // Clearing a screen also discards the cursor saved on it, so a
+            // later DECRC cannot jump back into the previous alt session.
+            self.reset_saved_cursor();
             // Re-entering an already active alternate screen clears cells
             // without a buffer switch to invalidate its render revisions.
             self.mark_all_dirty();
@@ -1184,6 +1269,7 @@ impl TerminalCore {
             self.alt_screen_head = 0;
             self.alt_cursor_col = 0;
             self.alt_cursor_row = 0;
+            self.reset_alt_saved_cursor();
         }
     }
 
@@ -1763,9 +1849,10 @@ impl TerminalCore {
         if self.using_alt {
             let main_cursor = (self.alt_cursor_col, self.alt_cursor_row);
             // `?1049h` 在进入备用屏时保存的光标就是主屏光标；重排会移动它，退出时
-            // `?1049l` 恢复的位置也要跟着移动，否则光标会落在错误的行上。
+            // `?1049l` 恢复的位置也要跟着移动，否则光标会落在错误的行上。备用屏
+            // 激活时主屏的保存槽位于 `alt_saved_cursor_*`。
             let saved_is_main_cursor =
-                (self.saved_cursor_col, self.saved_cursor_row) == main_cursor;
+                (self.alt_saved_cursor_col, self.alt_saved_cursor_row) == main_cursor;
             self.use_main_buffer();
             self.resize_screen(columns, rows);
             if saved_is_main_cursor {
@@ -3503,6 +3590,42 @@ mod alt_screen_resize_tests {
         terminal.feed(b"\x1b[?1049l");
         assert!(!terminal.using_alt);
         assert_eq!(terminal.row_text(0), "x".repeat(50));
+    }
+
+    #[test]
+    fn alt_screen_cursor_saves_do_not_clobber_the_main_screen_position() {
+        // opencode (and other OpenTUI/Bubble Tea apps) save the cursor before
+        // entering the alternate screen, then save/restore it again inside the
+        // alternate screen. Each screen keeps its own DECSC slot in xterm and
+        // iTerm2, so the inner saves must not replace the main-screen position
+        // that `?1049l` restores.
+        let mut terminal = TerminalCore::new(20, 10);
+        terminal.feed(b"prompt$ \x1b[6;3H");
+        terminal.feed(b"\x1b[s\x1b[?1049h\x1b[s\x1b[HALT\x1b[u");
+        terminal.feed(b"\x1b[?1049l");
+        assert!(!terminal.using_alt);
+        assert_eq!(terminal.cursor_row, 5);
+        assert_eq!(terminal.cursor_col, 2);
+    }
+
+    #[test]
+    fn leaving_the_alt_screen_restores_the_main_screen_origin_mode() {
+        let mut terminal = TerminalCore::new(10, 5);
+        terminal.feed(b"\x1b[?1049h\x1b[?6h\x1b[?1049l");
+        assert!(!terminal.origin_mode);
+
+        let mut terminal = TerminalCore::new(10, 5);
+        terminal.feed(b"\x1b[?6h\x1b[?1049h\x1b[?6l\x1b[?1049l");
+        assert!(terminal.origin_mode);
+    }
+
+    #[test]
+    fn entering_the_alt_screen_discards_its_previous_saved_cursor() {
+        let mut terminal = TerminalCore::new(10, 5);
+        terminal.feed(b"\x1b[?1049h\x1b[3;3H\x1b[s\x1b[?1049l");
+        terminal.feed(b"\x1b[?1049h\x1b[u");
+        assert_eq!(terminal.cursor_row, 0);
+        assert_eq!(terminal.cursor_col, 0);
     }
 
     #[test]
