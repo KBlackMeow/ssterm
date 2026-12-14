@@ -111,6 +111,7 @@ enum ParseState {
     IgnoreStringEscape,
     CharsetG0,
     CharsetG1,
+    EscapeHash,
     EscapeIgnore,
 }
 
@@ -400,6 +401,23 @@ impl TerminalCore {
             self.cursor_row = min(self.cursor_row + 1, self.rows - 1);
         }
         self.mark_dirty(self.cursor_row);
+    }
+
+    fn reverse_index(&mut self) {
+        if self.cursor_row == self.margin_top {
+            self.scroll_down_region(self.margin_top, self.margin_bottom);
+        } else {
+            self.cursor_row = self.cursor_row.saturating_sub(1);
+            self.mark_dirty(self.cursor_row);
+        }
+    }
+
+    fn align_screen(&mut self) {
+        let cell = self.styled_cell(u32::from(b'E'), 1);
+        self.cells.fill(cell);
+        self.cursor_col = 0;
+        self.cursor_row = 0;
+        self.mark_all_dirty();
     }
 
     fn put_char(&mut self, value: char) {
@@ -948,9 +966,13 @@ impl TerminalCore {
                 if top < bottom {
                     self.margin_top = top;
                     self.margin_bottom = bottom;
-                    self.cursor_row = if self.origin_mode { top } else { 0 };
-                    self.cursor_col = 0;
+                } else {
+                    // Invalid region: xterm falls back to the full screen.
+                    self.margin_top = 0;
+                    self.margin_bottom = self.rows - 1;
                 }
+                self.cursor_row = if self.origin_mode { self.margin_top } else { 0 };
+                self.cursor_col = 0;
             }
             // SGR has no private prefix. ChatCode uses `CSI > 4 m` for
             // modifyOtherKeys; interpreting that as SGR 4 leaks underline
@@ -976,6 +998,13 @@ impl TerminalCore {
                 3 => self.tab_stops.fill(false),
                 _ => {}
             },
+            b'W' if self.csi_prefix == b'?' && self.parameter(0, 0) == 5 => {
+                // DECST8C: reset tab stops to columns 9, 17, 25, ...
+                self.tab_stops.fill(false);
+                for column in (0..self.columns).step_by(8) {
+                    self.tab_stops[column] = true;
+                }
+            }
             b'h' | b'l' if self.csi_prefix == b'?' => {
                 let enabled = final_byte == b'h';
                 let modes = self.params.clone();
@@ -1685,6 +1714,21 @@ impl TerminalCore {
         for &byte in input {
             match self.state {
                 ParseState::Ground => match byte {
+                    0x84 if self.utf8.is_empty() => self.line_feed(),
+                    0x85 if self.utf8.is_empty() => {
+                        self.line_feed();
+                        self.cursor_col = 0;
+                    }
+                    0x88 if self.utf8.is_empty() => {
+                        if self.cursor_col < self.columns {
+                            self.tab_stops[self.cursor_col] = true;
+                        }
+                    }
+                    0x8d if self.utf8.is_empty() => self.reverse_index(),
+                    0x9a if self.utf8.is_empty() => {
+                        self.response.extend_from_slice(b"\x1b[?1;2c");
+                    }
+                    0x9c if self.utf8.is_empty() => {}
                     0x9b if self.utf8.is_empty() => {
                         self.params.clear();
                         self.params.push(0);
@@ -1740,8 +1784,13 @@ impl TerminalCore {
                     b'_' | b'^' | b'X' => self.state = ParseState::IgnoreString,
                     b'(' => self.state = ParseState::CharsetG0,
                     b')' => self.state = ParseState::CharsetG1,
-                    b'*' | b'+' | b'-' | b'.' | b'/' | b'%' | b'#' => {
+                    b'#' => self.state = ParseState::EscapeHash,
+                    b'*' | b'+' | b'-' | b'.' | b'/' | b'%' => {
                         self.state = ParseState::EscapeIgnore
+                    }
+                    b'Z' => {
+                        self.response.extend_from_slice(b"\x1b[?1;2c");
+                        self.state = ParseState::Ground;
                     }
                     b'7' => {
                         self.save_cursor();
@@ -1761,12 +1810,7 @@ impl TerminalCore {
                         self.state = ParseState::Ground;
                     }
                     b'M' => {
-                        if self.cursor_row == self.margin_top {
-                            self.scroll_down_region(self.margin_top, self.margin_bottom);
-                        } else {
-                            self.cursor_row = self.cursor_row.saturating_sub(1);
-                            self.mark_dirty(self.cursor_row);
-                        }
+                        self.reverse_index();
                         self.state = ParseState::Ground;
                     }
                     b'H' => {
@@ -1927,6 +1971,12 @@ impl TerminalCore {
                 }
                 ParseState::CharsetG1 => {
                     self.g1_dec_graphics = byte == b'0';
+                    self.state = ParseState::Ground;
+                }
+                ParseState::EscapeHash => {
+                    if byte == b'8' {
+                        self.align_screen();
+                    }
                     self.state = ParseState::Ground;
                 }
                 ParseState::EscapeIgnore => self.state = ParseState::Ground,
@@ -3048,6 +3098,45 @@ mod tests {
         terminal.feed(b"\x1b[1\"q\x1b[s\x1b[0\"qAB\x1b[u\x1b[1;5HCD");
         terminal.feed(b"\x1b[1;1H\x1b[?2K");
         assert_eq!(terminal.row_text(0), "    CD");
+    }
+
+    #[test]
+    fn understands_eight_bit_index_next_line_and_reverse_index() {
+        let mut terminal = TerminalCore::new(8, 3);
+        terminal.feed(b"abc\x84");
+        assert_eq!(terminal.cursor_row, 1);
+        assert_eq!(terminal.cursor_col, 3);
+        terminal.feed(b"\x85");
+        assert_eq!(terminal.cursor_row, 2);
+        assert_eq!(terminal.cursor_col, 0);
+        terminal.feed(b"\x8d");
+        assert_eq!(terminal.cursor_row, 1);
+    }
+
+    #[test]
+    fn screen_alignment_fills_the_grid_with_e() {
+        let mut terminal = TerminalCore::new(4, 2);
+        terminal.feed(b"\x1b#8");
+        assert_eq!(terminal.row_text(0), "EEEE");
+        assert_eq!(terminal.row_text(1), "EEEE");
+        assert_eq!((terminal.cursor_row, terminal.cursor_col), (0, 0));
+    }
+
+    #[test]
+    fn invalid_scroll_region_falls_back_to_the_full_screen() {
+        let mut terminal = TerminalCore::new(8, 4);
+        terminal.feed(b"\x1b[3;2r");
+        assert_eq!(terminal.margin_top, 0);
+        assert_eq!(terminal.margin_bottom, 3);
+    }
+
+    #[test]
+    fn decst8c_resets_tab_stops_to_every_eight_columns() {
+        let mut terminal = TerminalCore::new(20, 2);
+        terminal.feed(b"\x1b[3g\x1b[?5W");
+        for column in 0..20 {
+            assert_eq!(terminal.tab_stops[column], column % 8 == 0);
+        }
     }
 
     #[test]
