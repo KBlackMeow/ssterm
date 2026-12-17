@@ -30,6 +30,40 @@ import 'package:xterm/src/utils/circular_buffer.dart';
 /// [buffer] and events such as [onTitleChange] or [onBell], as well as
 /// translating user input into escape sequences that the application can
 /// understand.
+/// A semantic command boundary recorded from OSC 133 / 633 shell integration.
+/// Row indices are relative to the active main buffer (`scrollback + screen`),
+/// or `-1` when unset or scrolled out of history.
+class ShellCommandBlock {
+  const ShellCommandBlock({
+    required this.promptRow,
+    required this.commandRow,
+    required this.outputRow,
+    required this.endRow,
+    this.exitCode,
+  });
+
+  final int promptRow;
+  final int commandRow;
+  final int outputRow;
+  final int endRow;
+  final int? exitCode;
+
+  bool get isCompleted => endRow >= 0;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ShellCommandBlock &&
+      promptRow == other.promptRow &&
+      commandRow == other.commandRow &&
+      outputRow == other.outputRow &&
+      endRow == other.endRow &&
+      exitCode == other.exitCode;
+
+  @override
+  int get hashCode =>
+      Object.hash(promptRow, commandRow, outputRow, endRow, exitCode);
+}
+
 class Terminal with Observable implements TerminalState, EscapeHandler {
   /// The number of lines that the scrollback buffer can hold. If the buffer
   /// exceeds this size, the lines at the top of the buffer will be removed.
@@ -294,6 +328,60 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
 
   void clearHyperlinks() {
     _hyperlinks.clear();
+  }
+
+  final Map<int, String> _graphemes = {};
+
+  /// Grapheme clusters (combining marks, variation selectors, ZWJ sequences)
+  /// interned by the native core, keyed by one-based id.
+  Map<int, String> get graphemes => _graphemes;
+
+  void setGrapheme(int id, String text) {
+    _graphemes[id] = text;
+  }
+
+  void clearGraphemes() {
+    _graphemes.clear();
+  }
+
+  List<ShellCommandBlock> _shellCommandBlocks = const [];
+
+  /// Semantic command blocks populated from OSC 133 / 633 shell integration.
+  List<ShellCommandBlock> get shellCommandBlocks => _shellCommandBlocks;
+
+  void setShellCommandBlocks(List<ShellCommandBlock> blocks) {
+    _shellCommandBlocks = List<ShellCommandBlock>.unmodifiable(blocks);
+  }
+
+  /// Returns the nearest prompt row strictly above [fromRow], or null.
+  int? previousPromptRow(int fromRow) {
+    for (var i = _shellCommandBlocks.length - 1; i >= 0; i--) {
+      final row = _shellCommandBlocks[i].promptRow;
+      if (row >= 0 && row < fromRow) return row;
+    }
+    return null;
+  }
+
+  /// Returns the nearest prompt row strictly below [fromRow], or null.
+  int? nextPromptRow(int fromRow) {
+    for (final block in _shellCommandBlocks) {
+      if (block.promptRow > fromRow) return block.promptRow;
+    }
+    return null;
+  }
+
+  /// Extracts the text output of [block] from [mainBuffer].
+  String commandBlockOutput(ShellCommandBlock block) {
+    final start = block.outputRow >= 0 ? block.outputRow : block.commandRow;
+    if (start < 0 || start >= mainBuffer.lines.length) return '';
+    final exclusiveEnd = block.endRow >= 0
+        ? block.endRow.clamp(start, mainBuffer.lines.length)
+        : mainBuffer.lines.length;
+    final lines = <String>[];
+    for (var row = start; row < exclusiveEnd; row++) {
+      lines.add(mainBuffer.lines[row].getText(null, null, _graphemes).trimRight());
+    }
+    return lines.join('\n').trimRight();
   }
 
   final Map<int, int> _paletteOverrides = {};

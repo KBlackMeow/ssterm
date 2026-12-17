@@ -801,7 +801,9 @@ class Buffer {
           line.isWrapped)) {
         builder.write("\n");
       }
-      builder.write(line.getText(segment.start, segment.end));
+      builder.write(
+        line.getText(segment.start, segment.end, terminal.graphemes),
+      );
 
       // The selection runs on into a soft-wrapped continuation, so blank cells
       // at the end of this line separate words rather than pad it.

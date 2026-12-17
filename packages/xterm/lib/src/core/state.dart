@@ -56,6 +56,8 @@ abstract class TerminalState {
 
   bool get mousePixelMode;
 
+  Map<int, String> get graphemes;
+
   void markDirtyRow(int row);
 
   void markDirtyRows(int start, int end);

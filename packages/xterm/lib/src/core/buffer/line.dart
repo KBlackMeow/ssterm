@@ -340,7 +340,7 @@ class BufferLine with IndexedItem {
   /// move the cursor over a gap instead of printing spaces into it. Blank cells
   /// after the last content of the line are omitted. A wide character that the
   /// range covers only half of is included.
-  String getText([int? from, int? to]) {
+  String getText([int? from, int? to, Map<int, String>? graphemes]) {
     if (from == null || from < 0) {
       from = 0;
     }
@@ -359,8 +359,15 @@ class BufferLine with IndexedItem {
 
     final builder = StringBuffer();
     for (var i = from; i < to; i++) {
-      final codePoint = getCodePoint(i);
-      if (codePoint != 0) {
+      final content = getContent(i);
+      final isGrapheme = content & CellContent.graphemeFlag != 0;
+      final codePoint = content & CellContent.codepointMask;
+      if (isGrapheme) {
+        final cluster = graphemes?[codePoint];
+        if (cluster != null) {
+          builder.write(cluster);
+        }
+      } else if (codePoint != 0) {
         builder.writeCharCode(codePoint);
       } else if (i < contentEnd && (i == 0 || getWidth(i - 1) != 2)) {
         // A blank cell after a wide character is its placeholder, not a gap.

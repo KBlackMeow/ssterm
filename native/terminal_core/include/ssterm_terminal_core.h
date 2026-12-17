@@ -68,6 +68,12 @@ size_t ssterm_terminal_take_clipboard(
     SstermTerminalCore *terminal, uint8_t *destination,
     size_t destination_capacity);
 
+// Pending desktop notification from OSC 9 / 777 / 99, encoded as UTF-8
+// `title\0body`. Reading with sufficient capacity consumes it.
+size_t ssterm_terminal_take_notification(
+    SstermTerminalCore *terminal, uint8_t *destination,
+    size_t destination_capacity);
+
 // Writes a UTF-8 rendering of one row, without trailing blank cells. The
 // returned value is the bytes required excluding the NUL terminator. If the
 // destination is null or too small, no partial UTF-8 sequence is written.
@@ -126,6 +132,14 @@ size_t ssterm_terminal_hyperlink(
     const SstermTerminalCore *terminal, uint32_t id, char *destination,
     size_t destination_capacity);
 
+// Grapheme cluster side-table for combining marks, variation selectors, and
+// ZWJ sequences. Cells with bit 21 set in codepoint reference a 1-based id.
+uint32_t ssterm_terminal_grapheme_count(const SstermTerminalCore *terminal);
+uint64_t ssterm_terminal_grapheme_epoch(const SstermTerminalCore *terminal);
+size_t ssterm_terminal_grapheme(
+    const SstermTerminalCore *terminal, uint32_t id, char *destination,
+    size_t destination_capacity);
+
 // Keyboard protocol state parsed from the PTY stream. The Dart input layer
 // uses these to encode modified keys for xterm modifyOtherKeys and Kitty's
 // progressive keyboard protocol.
@@ -135,6 +149,22 @@ uint32_t ssterm_terminal_modify_other_keys(
     const SstermTerminalCore *terminal);
 uint32_t ssterm_terminal_mouse_pixel_mode(
     const SstermTerminalCore *terminal);
+
+typedef struct SstermShellCommandMark {
+  int64_t prompt_row;
+  int64_t command_row;
+  int64_t output_row;
+  int64_t end_row;
+  int32_t exit_code;
+  uint32_t has_exit_code;
+} SstermShellCommandMark;
+
+// OSC 133 / 633 semantic shell command marks. Rows are relative to the start
+// of the current retained buffer (scrollback + screen), or -1 if unset.
+uint64_t ssterm_terminal_shell_marks_epoch(const SstermTerminalCore *terminal);
+size_t ssterm_terminal_shell_marks(
+    const SstermTerminalCore *terminal, SstermShellCommandMark *destination,
+    size_t capacity);
 
 // Dynamic color overrides from OSC 4/10/11/12. Epoch changes when the
 // overrides change; 259 words are palette[256], foreground, background and

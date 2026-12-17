@@ -8,6 +8,7 @@ import 'package:xterm/xterm.dart';
 import '../io/output_pipe.dart';
 import 'remote_cwd_parser.dart';
 import 'rust_terminal_core.dart';
+import 'terminal_notification_service.dart';
 
 /// Makes the Rust parser/screen model authoritative while retaining xterm's
 /// mature Flutter input, selection, and painting surfaces.
@@ -21,6 +22,7 @@ class RustTerminalBridge implements TerminalByteSink {
     required this.terminal,
     this.onResponseBytes,
     this.onWorkingDirectoryChange,
+    this.onNotification,
   }) : _renderBuffer = RustTerminalRenderBuffer(
          initialWordCapacity:
              terminal.viewWidth *
@@ -41,6 +43,7 @@ class RustTerminalBridge implements TerminalByteSink {
   final Terminal terminal;
   final void Function(Uint8List bytes)? onResponseBytes;
   final void Function(String path)? onWorkingDirectoryChange;
+  final void Function(String title, String body)? onNotification;
   final RustTerminalRenderBuffer _renderBuffer;
   final RustTerminalRenderBuffer _historyBuffer;
   var _closed = false;
@@ -50,7 +53,10 @@ class RustTerminalBridge implements TerminalByteSink {
   var _scrollbackSequence = 0;
   var _hyperlinkCount = 0;
   var _hyperlinkEpoch = 0;
+  var _graphemeCount = 0;
+  var _graphemeEpoch = 0;
   var _colorEpoch = 0;
+  var _shellMarksEpoch = 0;
   Timer? _historyRebuildTimer;
   Timer? _synchronizedOutputFlushTimer;
   var _resizePublishScheduled = false;
@@ -85,6 +91,7 @@ class RustTerminalBridge implements TerminalByteSink {
     final response = core.takeResponse();
     if (response.isNotEmpty) onResponseBytes?.call(response);
     _forwardClipboardWrite();
+    _forwardNotification();
     if (update.bellCount != 0) {
       for (var index = 0; index < update.bellCount; index++) {
         terminal.onBell?.call();
@@ -92,7 +99,13 @@ class RustTerminalBridge implements TerminalByteSink {
     }
     if (update.titleChanged) terminal.onTitleChange?.call(core.title);
     if (update.workingDirectoryChanged) {
-      final path = RemoteCwdParser.pathFromFileUri(core.workingDirectory);
+      final raw = core.workingDirectory;
+      final path =
+          RemoteCwdParser.pathFromFileUri(raw) ??
+          (raw.startsWith('/') ||
+                  (raw.length >= 3 && raw[1] == ':' && (raw[2] == r'\' || raw[2] == '/'))
+              ? raw
+              : null);
       if (path != null) onWorkingDirectoryChange?.call(path);
     }
     _publish(update);
@@ -110,6 +123,22 @@ class RustTerminalBridge implements TerminalByteSink {
       return;
     }
     terminal.onClipboardWrite?.call(text);
+  }
+
+  void _forwardNotification() {
+    final notification = core.takeNotification();
+    if (notification == null) return;
+    final handler = onNotification;
+    if (handler != null) {
+      handler(notification.title, notification.body);
+      return;
+    }
+    unawaited(
+      TerminalNotificationService.instance.notify(
+        title: notification.title,
+        body: notification.body,
+      ),
+    );
   }
 
   void _publish(
@@ -138,7 +167,9 @@ class RustTerminalBridge implements TerminalByteSink {
     _syncHistory(forceRebuild: forceHistoryRebuild);
     _syncModes();
     _syncHyperlinks();
+    _syncGraphemes();
     _syncColors();
+    _syncShellMarks();
 
     // `renderSnapshotInto` retains a complete native screen, updating it by
     // per-consumer row revisions. Import that same complete frame here; the
@@ -260,12 +291,48 @@ class RustTerminalBridge implements TerminalByteSink {
     _hyperlinkCount = count;
   }
 
+  void _syncGraphemes() {
+    final epoch = core.graphemeEpoch;
+    final count = core.graphemeCount;
+    if (epoch == _graphemeEpoch && count == _graphemeCount) return;
+    if (epoch != _graphemeEpoch || count < _graphemeCount) {
+      terminal.clearGraphemes();
+      _graphemeCount = 0;
+      _graphemeEpoch = epoch;
+    }
+    for (var id = _graphemeCount + 1; id <= count; id++) {
+      final cluster = core.grapheme(id);
+      if (cluster.isNotEmpty) terminal.setGrapheme(id, cluster);
+    }
+    _graphemeCount = count;
+  }
+
   void _syncColors() {
     final epoch = core.colorEpoch;
     if (epoch == _colorEpoch) return;
     _colorEpoch = epoch;
     final overrides = core.colorOverrides();
     if (overrides != null) terminal.setColorOverrides(overrides);
+  }
+
+  void _syncShellMarks() {
+    final epoch = core.shellMarksEpoch;
+    if (epoch == _shellMarksEpoch) return;
+    _shellMarksEpoch = epoch;
+    final marks = core.shellMarks();
+    terminal.setShellCommandBlocks(
+      marks
+          .map(
+            (m) => ShellCommandBlock(
+              promptRow: m.promptRow,
+              commandRow: m.commandRow,
+              outputRow: m.outputRow,
+              endRow: m.endRow,
+              exitCode: m.exitCode,
+            ),
+          )
+          .toList(growable: false),
+    );
   }
 
   void resize(int columns, int rows) {

@@ -209,6 +209,7 @@ class TerminalPainter {
         return false;
       }
       final content = line.getContent(i);
+      if (content & CellContent.graphemeFlag != 0) return false;
       final codepoint = content & CellContent.codepointMask;
       if (codepoint == 0) {
         text.write(' ');
@@ -266,6 +267,7 @@ class TerminalPainter {
   /// [offset].
   @pragma('vm:prefer-inline')
   void paintCellForeground(Canvas canvas, Offset offset, CellData cellData) {
+    final isGrapheme = cellData.content & CellContent.graphemeFlag != 0;
     final charCode = cellData.content & CellContent.codepointMask;
     if (charCode == 0) return;
 
@@ -273,7 +275,7 @@ class TerminalPainter {
 
     // Block elements (U+2580–U+259F): render directly as canvas shapes so they
     // tile seamlessly regardless of font metrics or line-height settings.
-    if (charCode >= 0x2580 && charCode <= 0x259F) {
+    if (!isGrapheme && charCode >= 0x2580 && charCode <= 0x259F) {
       final cellFlags = cellData.flags;
       var color = cellFlags & CellFlags.inverse == 0
           ? resolveForegroundColor(cellData.foreground)
@@ -320,8 +322,13 @@ class TerminalPainter {
         italic: cellFlags & CellFlags.italic != 0,
       );
 
+      final text = isGrapheme
+          ? (_terminal?.graphemes[charCode] ?? '')
+          : String.fromCharCode(charCode);
+      if (text.isEmpty) return;
+
       paragraph = _paragraphCache.performAndCacheLayout(
-        String.fromCharCode(charCode),
+        text,
         style.copyWith(
             leadingDistribution: TextLeadingDistribution.proportional),
         _textScaler,

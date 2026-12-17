@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
@@ -328,6 +329,12 @@ class RustTerminalCore {
             'ssterm_terminal_take_clipboard',
           );
     }
+    if (_library.providesSymbol('ssterm_terminal_take_notification')) {
+      _takeNotification = _library
+          .lookupFunction<_TakeResponseNative, _TakeResponseDart>(
+            'ssterm_terminal_take_notification',
+          );
+    }
     _setBackgroundRgb = _library
         .lookupFunction<_SetBackgroundRgbNative, _SetBackgroundRgbDart>(
           'ssterm_terminal_set_background_rgb',
@@ -360,6 +367,22 @@ class RustTerminalCore {
             'ssterm_terminal_hyperlink_epoch',
           );
     }
+    if (_library.providesSymbol('ssterm_terminal_grapheme_count') &&
+        _library.providesSymbol('ssterm_terminal_grapheme')) {
+      _graphemeCount = _library
+          .lookupFunction<_HyperlinkCountNative, _HyperlinkCountDart>(
+            'ssterm_terminal_grapheme_count',
+          );
+      _grapheme = _library.lookupFunction<_HyperlinkNative, _HyperlinkDart>(
+        'ssterm_terminal_grapheme',
+      );
+    }
+    if (_library.providesSymbol('ssterm_terminal_grapheme_epoch')) {
+      _graphemeEpoch = _library
+          .lookupFunction<_Uint64ValueNative, _Uint64ValueDart>(
+            'ssterm_terminal_grapheme_epoch',
+          );
+    }
     if (_library.providesSymbol('ssterm_terminal_kitty_keyboard_flags')) {
       _kittyKeyboardFlags = _library
           .lookupFunction<_UintValueNative, _UintValueDart>(
@@ -389,6 +412,17 @@ class RustTerminalCore {
             'ssterm_terminal_mouse_pixel_mode',
           );
     }
+    if (_library.providesSymbol('ssterm_terminal_shell_marks_epoch') &&
+        _library.providesSymbol('ssterm_terminal_shell_marks')) {
+      _shellMarksEpoch = _library
+          .lookupFunction<_Uint64ValueNative, _Uint64ValueDart>(
+            'ssterm_terminal_shell_marks_epoch',
+          );
+      _shellMarks = _library
+          .lookupFunction<_ShellMarksNative, _ShellMarksDart>(
+            'ssterm_terminal_shell_marks',
+          );
+    }
   }
 
   final DynamicLibrary _library;
@@ -405,6 +439,7 @@ class RustTerminalCore {
   late final _HistorySnapshotDart _historySnapshot;
   late final _TakeResponseDart _takeResponse;
   _TakeResponseDart? _takeClipboard;
+  _TakeResponseDart? _takeNotification;
   late final _SetBackgroundRgbDart _setBackgroundRgb;
   late final _SetForegroundRgbDart _setForegroundRgb;
   late final _StringValueDart _title;
@@ -412,11 +447,16 @@ class RustTerminalCore {
   _HyperlinkCountDart? _hyperlinkCount;
   _Uint64ValueDart? _hyperlinkEpoch;
   _HyperlinkDart? _hyperlink;
+  _HyperlinkCountDart? _graphemeCount;
+  _Uint64ValueDart? _graphemeEpoch;
+  _HyperlinkDart? _grapheme;
   _UintValueDart? _kittyKeyboardFlags;
   _UintValueDart? _modifyOtherKeys;
   _Uint64ValueDart? _colorEpoch;
   _ColorOverridesDart? _colorOverrides;
   _UintValueDart? _mousePixelMode;
+  _Uint64ValueDart? _shellMarksEpoch;
+  _ShellMarksDart? _shellMarks;
   Pointer<Uint8> _inputBuffer = nullptr.cast<Uint8>();
   var _inputCapacity = 0;
   Pointer<Uint8> _responseBuffer = nullptr.cast<Uint8>();
@@ -620,6 +660,35 @@ class RustTerminalCore {
     }
   }
 
+  /// The pending OSC 9 / 777 / 99 desktop notification, or null when none.
+  ({String title, String body})? takeNotification() {
+    _ensureOpen();
+    final take = _takeNotification;
+    if (take == null) return null;
+    final required = take(_handle, nullptr.cast<Uint8>(), 0);
+    if (required == 0) return null;
+    final buffer = calloc<Uint8>(required);
+    try {
+      take(_handle, buffer, required);
+      final bytes = buffer.asTypedList(required);
+      final separator = bytes.indexOf(0);
+      if (separator < 0) {
+        return (title: '', body: utf8.decode(bytes, allowMalformed: true));
+      }
+      final title = utf8.decode(
+        bytes.sublist(0, separator),
+        allowMalformed: true,
+      );
+      final body = utf8.decode(
+        bytes.sublist(separator + 1),
+        allowMalformed: true,
+      );
+      return (title: title, body: body);
+    } finally {
+      calloc.free(buffer);
+    }
+  }
+
   String get title {
     _ensureOpen();
     final value = _title(_handle);
@@ -644,6 +713,35 @@ class RustTerminalCore {
     return _hyperlinkEpoch?.call(_handle) ?? 0;
   }
 
+  /// Number of grapheme clusters interned by the core. Ids are one-based.
+  int get graphemeCount {
+    _ensureOpen();
+    return _graphemeCount?.call(_handle) ?? 0;
+  }
+
+  /// Monotonic counter incremented when RIS discards the grapheme table.
+  int get graphemeEpoch {
+    _ensureOpen();
+    return _graphemeEpoch?.call(_handle) ?? 0;
+  }
+
+  /// The UTF-8 text for a one-based grapheme cluster id, or an empty string.
+  String grapheme(int id) {
+    _ensureOpen();
+    final lookup = _grapheme;
+    if (lookup == null || id < 1) return '';
+    final needed = lookup(_handle, id, nullptr.cast(), 0);
+    if (needed == 0) return '';
+    final buffer = calloc<Uint8>(needed + 1);
+    try {
+      final written = lookup(_handle, id, buffer.cast(), needed + 1);
+      if (written != needed) return '';
+      return buffer.cast<Utf8>().toDartString();
+    } finally {
+      calloc.free(buffer);
+    }
+  }
+
   /// Kitty progressive keyboard flags enabled by the program.
   int get kittyKeyboardFlags {
     _ensureOpen();
@@ -659,6 +757,38 @@ class RustTerminalCore {
   bool get mousePixelMode {
     _ensureOpen();
     return (_mousePixelMode?.call(_handle) ?? 0) != 0;
+  }
+
+  /// Monotonic counter for OSC 133 / 633 shell command marks.
+  int get shellMarksEpoch {
+    _ensureOpen();
+    return _shellMarksEpoch?.call(_handle) ?? 0;
+  }
+
+  /// Exports semantic command blocks from OSC 133 / 633 shell integration.
+  List<RustShellCommandMark> shellMarks() {
+    _ensureOpen();
+    final read = _shellMarks;
+    if (read == null) return const [];
+    final count = read(_handle, nullptr, 0);
+    if (count == 0) return const [];
+    final buffer = calloc<_NativeShellCommandMark>(count);
+    try {
+      final copied = read(_handle, buffer, count);
+      final limit = copied < count ? copied : count;
+      return List<RustShellCommandMark>.generate(limit, (index) {
+        final item = (buffer + index).ref;
+        return RustShellCommandMark(
+          promptRow: item.promptRow,
+          commandRow: item.commandRow,
+          outputRow: item.outputRow,
+          endRow: item.endRow,
+          exitCode: item.hasExitCode != 0 ? item.exitCode : null,
+        );
+      });
+    } finally {
+      calloc.free(buffer);
+    }
   }
 
   /// Monotonic counter for OSC 4/10/11/12 color overrides.
@@ -916,6 +1046,55 @@ typedef _ColorOverridesDart =
       Pointer<Uint32> destination,
       int destinationCapacity,
     );
+final class _NativeShellCommandMark extends Struct {
+  @Int64()
+  external int promptRow;
+
+  @Int64()
+  external int commandRow;
+
+  @Int64()
+  external int outputRow;
+
+  @Int64()
+  external int endRow;
+
+  @Int32()
+  external int exitCode;
+
+  @Uint32()
+  external int hasExitCode;
+}
+
+class RustShellCommandMark {
+  const RustShellCommandMark({
+    required this.promptRow,
+    required this.commandRow,
+    required this.outputRow,
+    required this.endRow,
+    this.exitCode,
+  });
+
+  final int promptRow;
+  final int commandRow;
+  final int outputRow;
+  final int endRow;
+  final int? exitCode;
+}
+
+typedef _ShellMarksNative =
+    Size Function(
+      Pointer<Void> handle,
+      Pointer<_NativeShellCommandMark> destination,
+      Size capacity,
+    );
+typedef _ShellMarksDart =
+    int Function(
+      Pointer<Void> handle,
+      Pointer<_NativeShellCommandMark> destination,
+      int capacity,
+    );
+
 typedef _HyperlinkCountNative = Uint32 Function(Pointer<Void> handle);
 typedef _HyperlinkCountDart = int Function(Pointer<Void> handle);
 typedef _HyperlinkNative =

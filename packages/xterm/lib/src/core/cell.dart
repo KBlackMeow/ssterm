@@ -74,6 +74,10 @@ abstract class CellColor {
 abstract class CellContent {
   static const codepointMask = 0x1fffff;
 
+  /// When set, bits 0..20 hold a 1-based id in [Terminal.graphemes] rather
+  /// than a raw Unicode scalar.
+  static const graphemeFlag = 1 << 21;
+
   static const widthShift = 22;
   // static const widthMask = 3 << widthShift;
 }

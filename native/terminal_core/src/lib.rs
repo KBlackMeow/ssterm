@@ -55,6 +55,31 @@ pub struct TerminalSnapshot {
     pub history_epoch: u64,
 }
 
+/// Semantic shell command boundary recorded from OSC 133 / 633 markers.
+/// Row fields are relative to the start of the current retained buffer
+/// (scrollback + visible screen), or -1 when unset or scrolled out.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct ShellCommandMark {
+    pub prompt_row: i64,
+    pub command_row: i64,
+    pub output_row: i64,
+    pub end_row: i64,
+    pub exit_code: i32,
+    pub has_exit_code: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StoredShellMark {
+    prompt_abs: Option<u64>,
+    command_abs: Option<u64>,
+    output_abs: Option<u64>,
+    end_abs: Option<u64>,
+    exit_code: Option<i32>,
+}
+
+const MAX_SHELL_MARKS: usize = 256;
+
 const MODE_INSERT: u32 = 1 << 0;
 const MODE_LINE_FEED: u32 = 1 << 1;
 const MODE_CURSOR_KEYS: u32 = 1 << 2;
@@ -96,6 +121,12 @@ const CELL_PROTECTED: u8 = 1;
 const HYPERLINK_SHIFT: u32 = 12;
 const HYPERLINK_MASK: u32 = 0xfff << HYPERLINK_SHIFT;
 const MAX_HYPERLINKS: usize = 0xfff;
+/// Bit 21 of `TerminalCell::codepoint` marks a 1-based id into `graphemes`
+/// (bits 0-20) rather than a raw Unicode scalar. Bits 22-23 remain cell width.
+const GRAPHEME_FLAG: u32 = 1 << 21;
+const CODEPOINT_MASK: u32 = 0x1f_ffff;
+const MAX_GRAPHEMES: usize = 0x1f_ffff;
+const MAX_GRAPHEME_CHARS: usize = 32;
 const COLOR_NAMED: u32 = 1 << 25;
 const COLOR_PALETTE: u32 = 2 << 25;
 const COLOR_RGB: u32 = 3 << 25;
@@ -202,6 +233,7 @@ pub struct TerminalCore {
     response: Vec<u8>,
     // Base64 text a program asked to place on the host clipboard (OSC 52).
     clipboard: Vec<u8>,
+    notification: Vec<u8>,
     background_rgb: u32,
     foreground_rgb: u32,
     palette_overrides: [u32; 256],
@@ -218,6 +250,12 @@ pub struct TerminalCore {
     hyperlink_ids: HashMap<String, u16>,
     active_hyperlink: u16,
     hyperlink_epoch: u64,
+    // Combining marks / ZWJ / variation selector clusters interned by 1-based id.
+    graphemes: Vec<String>,
+    grapheme_ids: HashMap<String, u32>,
+    grapheme_epoch: u64,
+    shell_marks: Vec<StoredShellMark>,
+    shell_marks_epoch: u64,
     working_directory: CString,
     bells: u32,
     dirty_start: usize,
@@ -315,6 +353,7 @@ impl TerminalCore {
             preceding_codepoint: 0,
             response: Vec::with_capacity(128),
             clipboard: Vec::new(),
+            notification: Vec::new(),
             background_rgb: 0x1e1e1e,
             foreground_rgb: 0xcccccc,
             palette_overrides: [u32::MAX; 256],
@@ -330,6 +369,11 @@ impl TerminalCore {
             hyperlink_ids: HashMap::new(),
             active_hyperlink: 0,
             hyperlink_epoch: 0,
+            graphemes: Vec::new(),
+            grapheme_ids: HashMap::new(),
+            grapheme_epoch: 0,
+            shell_marks: Vec::new(),
+            shell_marks_epoch: 0,
             working_directory: CString::default(),
             bells: 0,
             dirty_start: rows,
@@ -472,6 +516,15 @@ impl TerminalCore {
         // reported cell while the renderer integration is rolled out.
         let character_width = char_width(value, self.width_legacy, self.ambiguous_double_width);
         if character_width == 0 {
+            self.append_to_previous_cell(value);
+            return;
+        }
+        // Join Extended_Pictographic characters following a ZWJ (U+200D) into
+        // the preceding emoji cluster (UAX #29: ExtPict Extend* ZWJ x ExtPict).
+        if in_width_ranges(value as u32, generated_width_table::EXTENDED_PICTOGRAPHIC)
+            && self.previous_cell_ends_with_zwj()
+        {
+            self.append_to_previous_cell(value);
             return;
         }
         let width = if character_width == 2 { 2 } else { 1 };
@@ -529,6 +582,92 @@ impl TerminalCore {
         self.preceding_codepoint = value as u32;
     }
 
+    fn intern_grapheme(&mut self, cluster: String) -> Option<u32> {
+        if let Some(&id) = self.grapheme_ids.get(&cluster) {
+            return Some(GRAPHEME_FLAG | id);
+        }
+        if self.graphemes.len() >= MAX_GRAPHEMES {
+            return None;
+        }
+        let id = (self.graphemes.len() + 1) as u32;
+        self.graphemes.push(cluster.clone());
+        self.grapheme_ids.insert(cluster, id);
+        Some(GRAPHEME_FLAG | id)
+    }
+
+    fn cell_base_scalar(&self, codepoint: u32) -> u32 {
+        if codepoint & GRAPHEME_FLAG != 0 {
+            let id = (codepoint & CODEPOINT_MASK) as usize;
+            self.graphemes
+                .get(id.wrapping_sub(1))
+                .and_then(|s| s.chars().next())
+                .map_or(0, |ch| ch as u32)
+        } else {
+            codepoint
+        }
+    }
+
+    fn previous_cell_index(&self) -> Option<usize> {
+        if self.cursor_col == 0 {
+            return None;
+        }
+        let prev_col = self.cursor_col - 1;
+        let prev = self.index(self.cursor_row, prev_col);
+        if self.cells[prev].codepoint != 0 {
+            return Some(prev);
+        }
+        if prev_col > 0 {
+            let wide_base = self.index(self.cursor_row, prev_col - 1);
+            if self.cells[wide_base].width == 2 && self.cells[wide_base].codepoint != 0 {
+                return Some(wide_base);
+            }
+        }
+        None
+    }
+
+    fn previous_cell_ends_with_zwj(&self) -> bool {
+        let Some(index) = self.previous_cell_index() else {
+            return false;
+        };
+        let cp = self.cells[index].codepoint;
+        if cp & GRAPHEME_FLAG == 0 {
+            return false;
+        }
+        let id = (cp & CODEPOINT_MASK) as usize;
+        self.graphemes
+            .get(id.wrapping_sub(1))
+            .is_some_and(|s| s.ends_with('\u{200d}'))
+    }
+
+    fn append_to_previous_cell(&mut self, ch: char) {
+        let Some(index) = self.previous_cell_index() else {
+            return;
+        };
+        let cp = self.cells[index].codepoint;
+        let mut cluster = if cp & GRAPHEME_FLAG != 0 {
+            let id = (cp & CODEPOINT_MASK) as usize;
+            let Some(existing) = self.graphemes.get(id.wrapping_sub(1)) else {
+                return;
+            };
+            if existing.chars().count() >= MAX_GRAPHEME_CHARS {
+                return;
+            }
+            existing.clone()
+        } else {
+            let Some(base) = char::from_u32(cp) else {
+                return;
+            };
+            let mut s = String::with_capacity(base.len_utf8() + ch.len_utf8());
+            s.push(base);
+            s
+        };
+        cluster.push(ch);
+        if let Some(encoded) = self.intern_grapheme(cluster) {
+            self.cells[index].codepoint = encoded;
+            self.mark_dirty(self.cursor_row);
+        }
+    }
+
     fn apply_variation_selector(&mut self, selector: char) {
         if self.width_legacy || self.cursor_col == 0 {
             return;
@@ -540,9 +679,8 @@ impl TerminalCore {
             }
             let base_col = self.cursor_col - 1;
             let base = self.index(self.cursor_row, base_col);
-            if self.cells[base].width != 1
-                || !in_width_ranges(self.cells[base].codepoint, EXTENDED_PICTOGRAPHIC)
-            {
+            let base_scalar = self.cell_base_scalar(self.cells[base].codepoint);
+            if self.cells[base].width != 1 || !in_width_ranges(base_scalar, EXTENDED_PICTOGRAPHIC) {
                 return;
             }
             self.cells[base].width = 2;
@@ -574,9 +712,8 @@ impl TerminalCore {
             });
             let Some(base_col) = base_col else { return };
             let base = self.index(self.cursor_row, base_col);
-            if self.cells[base].width != 2
-                || !in_width_ranges(self.cells[base].codepoint, EXTENDED_PICTOGRAPHIC)
-            {
+            let base_scalar = self.cell_base_scalar(self.cells[base].codepoint);
+            if self.cells[base].width != 2 || !in_width_ranges(base_scalar, EXTENDED_PICTOGRAPHIC) {
                 return;
             }
             self.cells[base].width = 1;
@@ -1515,6 +1652,11 @@ impl TerminalCore {
         self.hyperlink_ids.clear();
         self.active_hyperlink = 0;
         self.hyperlink_epoch = self.hyperlink_epoch.wrapping_add(1);
+        self.graphemes.clear();
+        self.grapheme_ids.clear();
+        self.grapheme_epoch = self.grapheme_epoch.wrapping_add(1);
+        self.shell_marks.clear();
+        self.shell_marks_epoch = self.shell_marks_epoch.wrapping_add(1);
         self.kitty_keyboard_flags = 0;
         self.kitty_keyboard_stack.clear();
         self.modify_other_keys = 0;
@@ -1533,6 +1675,7 @@ impl TerminalCore {
         self.reset_alt_saved_cursor();
         self.response.clear();
         self.clipboard.clear();
+        self.notification.clear();
         self.osc.clear();
         self.dcs.clear();
         self.utf8.clear();
@@ -2003,11 +2146,38 @@ impl TerminalCore {
                 self.color_epoch = self.color_epoch.wrapping_add(1);
             }
             "52" if !truncated => self.request_clipboard_write(value),
+            "9" if !truncated => {
+                // OSC 9;4;... is ConEmu/Windows Terminal progress reporting, not a notification.
+                if value != "4" && !value.starts_with("4;") {
+                    self.queue_notification("", value);
+                }
+            }
+            "777" if !truncated => {
+                if let Some(rest) = value.strip_prefix("notify;") {
+                    let (title, body) = match rest.split_once(';') {
+                        Some((title, body)) => (title, body),
+                        None => ("", rest),
+                    };
+                    self.queue_notification(title, body);
+                }
+            }
+            "99" if !truncated => {
+                if let Some((meta, payload)) = value.split_once(';') {
+                    let is_incomplete = meta.split(':').any(|part| part == "d=0");
+                    let is_query = meta.split(':').any(|part| part == "p=?");
+                    let is_close = meta.split(':').any(|part| part == "p=close");
+                    if !is_incomplete && !is_query && !is_close {
+                        self.queue_notification("", payload);
+                    }
+                }
+            }
             "8" if !truncated => {
                 if let Some((_params, uri)) = value.split_once(';') {
                     self.set_hyperlink(uri);
                 }
             }
+            "133" if !truncated => self.handle_shell_integration(value, false),
+            "633" if !truncated => self.handle_shell_integration(value, true),
             "1337" if value == "Capabilities" => {
                 self.response
                     .extend_from_slice(b"\x1b]1337;Capabilities=T3MSc6Ts2B");
@@ -2019,6 +2189,133 @@ impl TerminalCore {
             }
             _ => {}
         }
+    }
+
+    fn current_absolute_row(&self) -> u64 {
+        self.scrollback_sequence + self.cursor_row as u64
+    }
+
+    fn handle_shell_integration(&mut self, value: &str, is_vscode_633: bool) {
+        let mut parts = value.split(';');
+        let Some(kind) = parts.next() else {
+            return;
+        };
+        if is_vscode_633 && kind == "P" {
+            for prop in parts {
+                if let Some(cwd) = prop.strip_prefix("Cwd=") {
+                    if !cwd.is_empty() {
+                        if let Ok(value) = CString::new(cwd) {
+                            self.working_directory = value;
+                            self.cwd_changed = true;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        // Command marks apply to the main screen transcript.
+        if self.using_alt {
+            return;
+        }
+        let abs_row = self.current_absolute_row();
+        match kind {
+            "A" => {
+                if self.shell_marks.len() >= MAX_SHELL_MARKS {
+                    self.shell_marks.remove(0);
+                }
+                self.shell_marks.push(StoredShellMark {
+                    prompt_abs: Some(abs_row),
+                    command_abs: None,
+                    output_abs: None,
+                    end_abs: None,
+                    exit_code: None,
+                });
+                self.shell_marks_epoch = self.shell_marks_epoch.wrapping_add(1);
+            }
+            "B" => {
+                if let Some(last) = self.shell_marks.last_mut() {
+                    last.command_abs = Some(abs_row);
+                    self.shell_marks_epoch = self.shell_marks_epoch.wrapping_add(1);
+                }
+            }
+            "C" => {
+                if let Some(last) = self.shell_marks.last_mut() {
+                    last.output_abs = Some(abs_row);
+                    self.shell_marks_epoch = self.shell_marks_epoch.wrapping_add(1);
+                }
+            }
+            "D" => {
+                let exit_code = parts.next().and_then(|s| s.parse::<i32>().ok());
+                if let Some(last) = self.shell_marks.last_mut() {
+                    last.end_abs = Some(abs_row);
+                    if exit_code.is_some() {
+                        last.exit_code = exit_code;
+                    }
+                    self.shell_marks_epoch = self.shell_marks_epoch.wrapping_add(1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn export_shell_marks(&self) -> Vec<ShellCommandMark> {
+        let base = self
+            .scrollback_sequence
+            .saturating_sub(self.scrollback_len as u64);
+        let to_rel = |abs: Option<u64>| -> i64 {
+            match abs {
+                Some(row) if row >= base => (row - base) as i64,
+                _ => -1,
+            }
+        };
+        self.shell_marks
+            .iter()
+            .filter_map(|mark| {
+                let prompt_row = to_rel(mark.prompt_abs);
+                let command_row = to_rel(mark.command_abs);
+                let output_row = to_rel(mark.output_abs);
+                let end_row = to_rel(mark.end_abs);
+                if prompt_row < 0 && command_row < 0 && output_row < 0 && end_row < 0 {
+                    return None;
+                }
+                Some(ShellCommandMark {
+                    prompt_row,
+                    command_row,
+                    output_row,
+                    end_row,
+                    exit_code: mark.exit_code.unwrap_or(0),
+                    has_exit_code: u32::from(mark.exit_code.is_some()),
+                })
+            })
+            .collect()
+    }
+
+    /// Queues a desktop notification payload encoded as `title\0body` (UTF-8),
+    /// stripping NULs/control characters and capping total length to 1024 bytes.
+    fn queue_notification(&mut self, title: &str, body: &str) {
+        fn clean(input: &str, max_bytes: usize) -> String {
+            let mut out = String::new();
+            for ch in input.trim().chars() {
+                if ch == '\0' || (ch.is_control() && ch != ' ') {
+                    continue;
+                }
+                if out.len() + ch.len_utf8() > max_bytes {
+                    break;
+                }
+                out.push(ch);
+            }
+            out
+        }
+        let title = clean(title, 256);
+        let body = clean(body, 768);
+        if title.is_empty() && body.is_empty() {
+            return;
+        }
+        let mut encoded = Vec::with_capacity(title.len() + 1 + body.len());
+        encoded.extend_from_slice(title.as_bytes());
+        encoded.push(0);
+        encoded.extend_from_slice(body.as_bytes());
+        self.notification = encoded;
     }
 
     /// Handles `OSC 52 ; targets ; base64`. Only writes to the clipboard are
@@ -2931,6 +3228,12 @@ impl TerminalCore {
             match cell.codepoint {
                 0 if previous_width == 2 => {}
                 0 => text.push(' '),
+                value if value & GRAPHEME_FLAG != 0 => {
+                    let id = (value & CODEPOINT_MASK) as usize;
+                    if let Some(cluster) = self.graphemes.get(id.wrapping_sub(1)) {
+                        text.push_str(cluster);
+                    }
+                }
                 value => text.extend(char::from_u32(value)),
             }
             previous_width = cell.width;
@@ -3221,6 +3524,29 @@ pub unsafe extern "C" fn ssterm_terminal_take_clipboard(
     required
 }
 
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
+/// `destination` must reference writable `destination_capacity` bytes.
+/// Returns a UTF-8 `title\0body` payload for OSC 9 / 777 / 99 notifications.
+#[no_mangle]
+pub unsafe extern "C" fn ssterm_terminal_take_notification(
+    terminal: *mut TerminalCore,
+    destination: *mut u8,
+    destination_capacity: usize,
+) -> usize {
+    let Some(terminal) = terminal.as_mut() else {
+        return 0;
+    };
+    let required = terminal.notification.len();
+    if required == 0 || destination.is_null() || destination_capacity < required {
+        return required;
+    }
+    std::ptr::copy_nonoverlapping(terminal.notification.as_ptr(), destination, required);
+    terminal.notification = Vec::new();
+    required
+}
+
 #[no_mangle]
 /// # Safety
 ///
@@ -3464,6 +3790,79 @@ pub unsafe extern "C" fn ssterm_terminal_hyperlink_count(terminal: *const Termin
 /// `terminal` must be null or point to a live terminal from this library.
 pub unsafe extern "C" fn ssterm_terminal_hyperlink_epoch(terminal: *const TerminalCore) -> u64 {
     terminal.as_ref().map_or(0, |value| value.hyperlink_epoch)
+}
+#[no_mangle]
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
+pub unsafe extern "C" fn ssterm_terminal_grapheme_count(terminal: *const TerminalCore) -> u32 {
+    terminal
+        .as_ref()
+        .map_or(0, |value| value.graphemes.len() as u32)
+}
+#[no_mangle]
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
+pub unsafe extern "C" fn ssterm_terminal_grapheme_epoch(terminal: *const TerminalCore) -> u64 {
+    terminal.as_ref().map_or(0, |value| value.grapheme_epoch)
+}
+#[no_mangle]
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
+/// `destination` must be writable for `capacity` bytes when non-null.
+pub unsafe extern "C" fn ssterm_terminal_grapheme(
+    terminal: *const TerminalCore,
+    id: u32,
+    destination: *mut c_char,
+    capacity: usize,
+) -> usize {
+    if id == 0 {
+        return 0;
+    }
+    let Some(cluster) = terminal
+        .as_ref()
+        .and_then(|value| value.graphemes.get(id.saturating_sub(1) as usize))
+    else {
+        return 0;
+    };
+    let bytes = cluster.as_bytes();
+    if !destination.is_null() && capacity >= bytes.len() {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), destination as *mut u8, bytes.len());
+        if capacity > bytes.len() {
+            *destination.add(bytes.len()) = 0;
+        }
+    }
+    bytes.len()
+}
+#[no_mangle]
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
+pub unsafe extern "C" fn ssterm_terminal_shell_marks_epoch(terminal: *const TerminalCore) -> u64 {
+    terminal.as_ref().map_or(0, |value| value.shell_marks_epoch)
+}
+#[no_mangle]
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
+/// `destination` must be writable for `capacity` `ShellCommandMark` entries
+/// when non-null.
+pub unsafe extern "C" fn ssterm_terminal_shell_marks(
+    terminal: *const TerminalCore,
+    destination: *mut ShellCommandMark,
+    capacity: usize,
+) -> usize {
+    let Some(terminal) = terminal.as_ref() else {
+        return 0;
+    };
+    let exported = terminal.export_shell_marks();
+    let count = exported.len();
+    if !destination.is_null() && capacity >= count && count > 0 {
+        std::ptr::copy_nonoverlapping(exported.as_ptr(), destination, count);
+    }
+    count
 }
 #[no_mangle]
 /// # Safety
@@ -4107,8 +4506,14 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
     fn combining_marks_and_zwj_do_not_consume_cells() {
         let mut terminal = TerminalCore::new(12, 1);
         terminal.feed("e\u{301}\u{200d}X".as_bytes());
-        assert_eq!(terminal.row_text(0), "eX");
+        assert_eq!(terminal.row_text(0), "e\u{301}\u{200d}X");
         assert_eq!(terminal.cursor_col, 2);
+
+        // ZWJ emoji sequence joins into one wide cell.
+        let mut emoji = TerminalCore::new(12, 1);
+        emoji.feed("👩\u{200d}💻Z".as_bytes());
+        assert_eq!(emoji.row_text(0), "👩\u{200d}💻Z");
+        assert_eq!(emoji.cursor_col, 3);
     }
 
     #[test]
@@ -4415,6 +4820,52 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
         assert_eq!(terminal.response, b"\x1b]4;1;rgb:0000/ffff/0000\x1b\\");
         terminal.feed(b"\x1b]104;1\x1b\\");
         assert_eq!(terminal.palette_overrides[1], u32::MAX);
+    }
+
+    #[test]
+    fn tracks_osc133_and_633_shell_marks_and_cwd() {
+        let mut terminal = TerminalCore::new(20, 4);
+        terminal.feed(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07file1\r\n\x1b]133;D;0\x07\x1b]633;P;Cwd=/tmp/work\x07",
+        );
+        let marks = terminal.export_shell_marks();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].prompt_row, 0);
+        assert_eq!(marks[0].command_row, 0);
+        assert_eq!(marks[0].output_row, 1);
+        assert_eq!(marks[0].end_row, 2);
+        assert_eq!(marks[0].has_exit_code, 1);
+        assert_eq!(marks[0].exit_code, 0);
+        assert_eq!(terminal.working_directory.to_string_lossy(), "/tmp/work");
+
+        // Second command with non-zero exit code via OSC 633.
+        terminal.feed(b"\x1b]633;A\x07$ \x1b]633;B\x07false\r\n\x1b]633;C\x07\x1b]633;D;1\x07");
+        let marks = terminal.export_shell_marks();
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[1].prompt_row, 2);
+        assert_eq!(marks[1].exit_code, 1);
+    }
+
+    #[test]
+    fn osc9_777_and_99_queue_notifications_and_ignore_progress() {
+        let mut terminal = TerminalCore::new(20, 2);
+
+        // OSC 9;4;... is a progress bar, not a notification.
+        terminal.feed(b"\x1b]9;4;1;50\x07");
+        assert!(terminal.notification.is_empty());
+
+        terminal.feed(b"\x1b]9;Build finished\x07");
+        assert_eq!(terminal.notification, b"\0Build finished");
+
+        terminal.feed(b"\x1b]777;notify;Cargo;All tests passed\x1b\\");
+        assert_eq!(terminal.notification, b"Cargo\0All tests passed");
+
+        terminal.feed(b"\x1b]99;;Task ready\x1b\\");
+        assert_eq!(terminal.notification, b"\0Task ready");
+
+        // RIS clears pending notification.
+        terminal.feed(b"\x1bc");
+        assert!(terminal.notification.is_empty());
     }
 
     #[test]

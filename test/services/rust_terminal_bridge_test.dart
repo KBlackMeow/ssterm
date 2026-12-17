@@ -112,6 +112,103 @@ void main() {
   );
 
   test(
+    'bridge forwards OSC 9 and 777 desktop notifications',
+    () {
+      final terminal = Terminal()..resize(20, 2);
+      final core = RustTerminalCore.open(
+        columns: 20,
+        rows: 2,
+        libraryPath: path,
+      );
+      final received = <(String, String)>[];
+      final bridge = RustTerminalBridge(
+        core: core,
+        terminal: terminal,
+        onNotification: (title, body) => received.add((title, body)),
+      );
+      try {
+        bridge.write(utf8.encode('\x1b]9;4;1;50\x07'));
+        expect(received, isEmpty);
+
+        bridge.write(utf8.encode('\x1b]9;Build finished\x07'));
+        bridge.write(utf8.encode('\x1b]777;notify;Cargo;All green\x1b\\'));
+        expect(received, [
+          ('', 'Build finished'),
+          ('Cargo', 'All green'),
+        ]);
+      } finally {
+        bridge.close();
+        core.close();
+      }
+    },
+    skip: available ? false : 'run cargo build --release before this ABI test',
+  );
+
+  test(
+    'bridge imports OSC 133/633 shell command blocks and CWD',
+    () {
+      final terminal = Terminal()..resize(20, 5);
+      final core = RustTerminalCore.open(
+        columns: 20,
+        rows: 5,
+        libraryPath: path,
+      );
+      final cwds = <String>[];
+      final bridge = RustTerminalBridge(
+        core: core,
+        terminal: terminal,
+        onWorkingDirectoryChange: cwds.add,
+      );
+      try {
+        bridge.write(utf8.encode(
+          '\x1b]133;A\x07\$ \x1b]133;B\x07echo hi\r\n'
+          '\x1b]133;C\x07hi\r\n'
+          '\x1b]133;D;0\x07\x1b]633;P;Cwd=/tmp/demo\x07'
+          '\x1b]633;A\x07\$ \x1b]633;B\x07false\r\n'
+          '\x1b]633;C\x07err\r\n\x1b]633;D;1\x07',
+        ));
+        expect(cwds, ['/tmp/demo']);
+        expect(terminal.shellCommandBlocks, hasLength(2));
+        expect(terminal.shellCommandBlocks[0].exitCode, 0);
+        expect(terminal.shellCommandBlocks[1].exitCode, 1);
+        expect(
+          terminal.commandBlockOutput(terminal.shellCommandBlocks[0]),
+          'hi',
+        );
+        expect(terminal.previousPromptRow(3), 2);
+        expect(terminal.nextPromptRow(0), 2);
+      } finally {
+        bridge.close();
+        core.close();
+      }
+    },
+    skip: available ? false : 'run cargo build --release before this ABI test',
+  );
+
+  test(
+    'bridge imports combining marks and ZWJ grapheme clusters for text copy',
+    () {
+      final terminal = Terminal()..resize(20, 2);
+      final core = RustTerminalCore.open(
+        columns: 20,
+        rows: 2,
+        libraryPath: path,
+      );
+      final bridge = RustTerminalBridge(core: core, terminal: terminal);
+      try {
+        bridge.write(utf8.encode('cafe\u0301 👩\u200d💻 ok'));
+        expect(terminal.graphemes.values, contains('e\u0301'));
+        expect(terminal.graphemes.values, contains('👩\u200d💻'));
+        expect(terminal.buffer.getText().trimRight(), 'cafe\u0301 👩\u200d💻 ok');
+      } finally {
+        bridge.close();
+        core.close();
+      }
+    },
+    skip: available ? false : 'run cargo build --release before this ABI test',
+  );
+
+  test(
     'bridge imports keyboard protocol state',
     () {
       final terminal = Terminal()..resize(20, 2);
