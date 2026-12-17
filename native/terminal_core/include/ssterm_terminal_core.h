@@ -116,9 +116,11 @@ const char *ssterm_terminal_title(const SstermTerminalCore *terminal);
 const char *ssterm_terminal_working_directory(const SstermTerminalCore *terminal);
 
 // OSC 8 hyperlink table. Ids are one-based and contiguous; old tables are
-// discarded on RIS, so a count that decreases means callers must clear their
-// cache and refetch from one.
+// discarded on RIS, which bumps the epoch so callers clear their cache and
+// refetch from one even if the new count matches the old count.
 uint32_t ssterm_terminal_hyperlink_count(
+    const SstermTerminalCore *terminal);
+uint64_t ssterm_terminal_hyperlink_epoch(
     const SstermTerminalCore *terminal);
 size_t ssterm_terminal_hyperlink(
     const SstermTerminalCore *terminal, uint32_t id, char *destination,

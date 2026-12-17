@@ -87,6 +87,17 @@ class TerminalPainter {
     _plainAsciiStyle = null;
   }
 
+  /// Clears cached glyph/line paragraphs after dynamic OSC 4/10/11/12 color
+  /// overrides change.
+  void clearColorCache() {
+    _paragraphCache.clear();
+    _lineParagraphCache.clear();
+    _plainAsciiStyle = null;
+  }
+
+  /// Effective default background color, honoring OSC 11 overrides.
+  Color get effectiveBackground => _backgroundColor();
+
   /// Paints the cursor based on the current cursor type.
   void paintCursor(
     Canvas canvas,

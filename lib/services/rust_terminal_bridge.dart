@@ -49,6 +49,7 @@ class RustTerminalBridge implements TerminalByteSink {
   int? _historyEpoch;
   var _scrollbackSequence = 0;
   var _hyperlinkCount = 0;
+  var _hyperlinkEpoch = 0;
   var _colorEpoch = 0;
   Timer? _historyRebuildTimer;
   Timer? _synchronizedOutputFlushTimer;
@@ -243,12 +244,14 @@ class RustTerminalBridge implements TerminalByteSink {
   }
 
   void _syncHyperlinks() {
+    final epoch = core.hyperlinkEpoch;
     final count = core.hyperlinkCount;
-    if (count == _hyperlinkCount) return;
-    if (count < _hyperlinkCount) {
+    if (epoch == _hyperlinkEpoch && count == _hyperlinkCount) return;
+    if (epoch != _hyperlinkEpoch || count < _hyperlinkCount) {
       // RIS discards the native table; ids are assigned from one again.
       terminal.clearHyperlinks();
       _hyperlinkCount = 0;
+      _hyperlinkEpoch = epoch;
     }
     for (var id = _hyperlinkCount + 1; id <= count; id++) {
       final uri = core.hyperlink(id);

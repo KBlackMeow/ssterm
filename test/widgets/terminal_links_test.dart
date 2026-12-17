@@ -109,22 +109,18 @@ void main() {
     expect(disguisedTerminalLinkHost('https://a.com/@user'), isNull);
   });
 
-  test('persists the link settings, with detection on by default', () {
+  test('persists the link detection setting, on by default', () {
     final defaults = TerminalSettings.fromJson({});
     expect(defaults.detectLinks, isTrue);
-    expect(defaults.linkUnderlineOnHoverOnly, isFalse);
 
     final saved = TerminalSettings.fromJson(
-      TerminalSettings()
-          .copyWith(detectLinks: false, linkUnderlineOnHoverOnly: true)
-          .toJson(),
+      TerminalSettings().copyWith(detectLinks: false).toJson(),
     );
     expect(saved.detectLinks, isFalse);
-    expect(saved.linkUnderlineOnHoverOnly, isTrue);
   });
 
-  test('has no hover-only mode on touch platforms', () {
-    final settings = TerminalSettings(linkUnderlineOnHoverOnly: true);
+  test('underlines links on hover on desktop and always on touch', () {
+    final settings = TerminalSettings();
 
     expect(
       settings.resolveLinkMode(touch: false),

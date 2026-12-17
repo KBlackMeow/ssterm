@@ -217,6 +217,7 @@ pub struct TerminalCore {
     hyperlinks: Vec<String>,
     hyperlink_ids: HashMap<String, u16>,
     active_hyperlink: u16,
+    hyperlink_epoch: u64,
     working_directory: CString,
     bells: u32,
     dirty_start: usize,
@@ -328,6 +329,7 @@ impl TerminalCore {
             hyperlinks: Vec::new(),
             hyperlink_ids: HashMap::new(),
             active_hyperlink: 0,
+            hyperlink_epoch: 0,
             working_directory: CString::default(),
             bells: 0,
             dirty_start: rows,
@@ -640,12 +642,7 @@ impl TerminalCore {
             codepoint,
             foreground: self.cursor_style.foreground,
             background: self.cursor_style.background,
-            attributes: self.cursor_style.attributes
-                | if self.active_hyperlink != 0 {
-                    ATTR_UNDERLINE
-                } else {
-                    0
-                },
+            attributes: self.cursor_style.attributes,
             underline_color: self.cursor_style.underline_color,
             width,
             reserved: [
@@ -1517,12 +1514,16 @@ impl TerminalCore {
         self.hyperlinks.clear();
         self.hyperlink_ids.clear();
         self.active_hyperlink = 0;
+        self.hyperlink_epoch = self.hyperlink_epoch.wrapping_add(1);
         self.kitty_keyboard_flags = 0;
         self.kitty_keyboard_stack.clear();
         self.modify_other_keys = 0;
         self.alt_kitty_keyboard_flags = 0;
         self.alt_kitty_keyboard_stack.clear();
         self.alt_modify_other_keys = 0;
+        self.mouse_mode = 0;
+        self.mouse_report_mode = 0;
+        self.mouse_pixel_mode = false;
         self.palette_overrides.fill(u32::MAX);
         self.foreground_override = u32::MAX;
         self.background_override = u32::MAX;
@@ -1693,11 +1694,33 @@ impl TerminalCore {
             1002 => self.mouse_mode = if enabled { 3 } else { 0 },
             1003 => self.mouse_mode = if enabled { 4 } else { 0 },
             1004 => self.report_focus_mode = enabled,
-            1005 => self.mouse_report_mode = if enabled { 1 } else { 0 },
-            1006 => self.mouse_report_mode = if enabled { 2 } else { 0 },
+            1005 => {
+                self.mouse_report_mode = if enabled { 1 } else { 0 };
+                if enabled {
+                    self.mouse_pixel_mode = false;
+                }
+            }
+            1006 => {
+                self.mouse_report_mode = if enabled { 2 } else { 0 };
+                if enabled {
+                    self.mouse_pixel_mode = false;
+                }
+            }
             1007 => self.alt_buffer_mouse_scroll_mode = enabled,
-            1015 => self.mouse_report_mode = if enabled { 3 } else { 0 },
-            1016 => self.mouse_pixel_mode = enabled,
+            1015 => {
+                self.mouse_report_mode = if enabled { 3 } else { 0 };
+                if enabled {
+                    self.mouse_pixel_mode = false;
+                }
+            }
+            1016 => {
+                self.mouse_pixel_mode = enabled;
+                if enabled {
+                    self.mouse_report_mode = 2;
+                } else if self.mouse_report_mode == 2 {
+                    self.mouse_report_mode = 0;
+                }
+            }
             2004 => self.bracketed_paste_mode = enabled,
             // DECSET 2026 (synchronized output) is surfaced in the snapshot
             // so the Flutter bridge can publish one complete frame at the
@@ -3439,6 +3462,13 @@ pub unsafe extern "C" fn ssterm_terminal_hyperlink_count(terminal: *const Termin
 /// # Safety
 ///
 /// `terminal` must be null or point to a live terminal from this library.
+pub unsafe extern "C" fn ssterm_terminal_hyperlink_epoch(terminal: *const TerminalCore) -> u64 {
+    terminal.as_ref().map_or(0, |value| value.hyperlink_epoch)
+}
+#[no_mangle]
+/// # Safety
+///
+/// `terminal` must be null or point to a live terminal from this library.
 /// `destination` must be writable for `capacity` bytes when non-null.
 pub unsafe extern "C" fn ssterm_terminal_hyperlink(
     terminal: *const TerminalCore,
@@ -4325,11 +4355,18 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
         let mut packed = vec![0u32; 20 * 2 * 5];
         pack_xterm_cells(&terminal.cells, &mut packed);
         assert_eq!((packed[2] >> HYPERLINK_SHIFT) & 0xfff, 1);
-        assert_ne!(packed[2] & ATTR_UNDERLINE, 0);
+        assert_eq!(packed[2] & ATTR_UNDERLINE, 0);
 
         terminal.feed(b"\x1b]8;;https://example.com\x1b\\x");
         assert_eq!(terminal.hyperlinks.len(), 1);
         assert_eq!(TerminalCore::cell_hyperlink(&terminal.cells[10]), 1);
+
+        // RIS resets the hyperlink table and bumps the epoch so bridges detect
+        // replacement even if the new link count matches the old one.
+        let epoch_before = terminal.hyperlink_epoch;
+        terminal.feed(b"\x1bc\x1b]8;;https://other.example\x1b\\y\x1b]8;;\x1b\\");
+        assert_eq!(terminal.hyperlink_epoch, epoch_before + 1);
+        assert_eq!(terminal.hyperlinks, vec!["https://other.example"]);
     }
 
     #[test]
@@ -4472,6 +4509,18 @@ zsh: command not found: \xe8\x8f\x9c\xe5\x8d\x95\x0d\x0a";
         assert_eq!(snapshot.mouse_mode, 2);
         assert_eq!(snapshot.mouse_report_mode, 2);
         assert!(terminal.mouse_pixel_mode);
+
+        // Enabling 1016 alone must also activate SGR reporting mode.
+        let mut pixel_only = TerminalCore::new(80, 25);
+        pixel_only.feed(b"\x1b[?1000;1016h");
+        assert_eq!(pixel_only.snapshot_metadata().mouse_report_mode, 2);
+        assert!(pixel_only.mouse_pixel_mode);
+
+        // RIS resets mouse tracking and pixel mode.
+        pixel_only.feed(b"\x1bc");
+        assert_eq!(pixel_only.snapshot_metadata().mouse_mode, 0);
+        assert_eq!(pixel_only.snapshot_metadata().mouse_report_mode, 0);
+        assert!(!pixel_only.mouse_pixel_mode);
     }
 
     #[test]

@@ -94,7 +94,15 @@ void main() {
         expect((line.getAttributes(0) >> 12) & 0xfff, 1);
         expect((line.getAttributes(3) >> 12) & 0xfff, 1);
         expect((line.getAttributes(5) >> 12) & 0xfff, 0);
-        expect(line.getAttributes(0) & CellAttr.underline, isNot(0));
+        // Link underline is controlled by TerminalLinkMode in the renderer,
+        // not hard-coded into the cell attributes.
+        expect(line.getAttributes(0) & CellAttr.underline, 0);
+
+        // RIS + new link with the same count must replace the cached URI.
+        bridge.write(utf8.encode(
+          '\x1bc\x1b]8;;https://example.com/y\x1b\\next\x1b]8;;\x1b\\',
+        ));
+        expect(terminal.hyperlinks[1], 'https://example.com/y');
       } finally {
         bridge.close();
         core.close();

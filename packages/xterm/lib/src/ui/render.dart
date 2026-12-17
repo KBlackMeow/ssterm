@@ -70,6 +70,8 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     if (attached) _terminal.removeListener(_onTerminalChange);
     _terminal = terminal;
     _painter.terminal = terminal;
+    _colorOverridesVersion = terminal.colorOverridesVersion;
+    _painter.clearColorCache();
     _clearLineLayers();
     if (attached) _terminal.addListener(_onTerminalChange);
     _resizeTerminalIfNeeded();
@@ -271,6 +273,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
   var _stickToBottom = true;
   bool _editableRectUpdateScheduled = false;
   bool _wasUsingAltBuffer = false;
+  int _colorOverridesVersion = 0;
 
   void _onScroll() {
     final lineHeight = _painter.cellSize.height;
@@ -290,6 +293,12 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
   }
 
   void _onTerminalChange() {
+    final colorVersion = _terminal.colorOverridesVersion;
+    if (colorVersion != _colorOverridesVersion) {
+      _colorOverridesVersion = colorVersion;
+      _painter.clearColorCache();
+      _clearLineLayers();
+    }
     final usingAlt = _terminal.isUsingAltBuffer;
     if (usingAlt != _wasUsingAltBuffer) {
       _wasUsingAltBuffer = usingAlt;
@@ -337,6 +346,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
   void attach(PipelineOwner owner) {
     super.attach(owner);
     _wasUsingAltBuffer = _terminal.isUsingAltBuffer;
+    _colorOverridesVersion = _terminal.colorOverridesVersion;
     _offset.addListener(_onScroll);
     _terminal.addListener(_onTerminalChange);
     _controller.addListener(_onControllerUpdate);
@@ -817,7 +827,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
 
     final style = _painter.textStyle.toTextStyle(
       color: _painter.resolveForegroundColor(_terminal.cursor.foreground),
-      backgroundColor: _painter.theme.background,
+      backgroundColor: _painter.effectiveBackground,
       underline: true,
     );
 

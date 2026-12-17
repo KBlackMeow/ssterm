@@ -20,9 +20,12 @@ abstract class MouseReporter {
     // 1-based coordinates.
     var x = position.x + 1;
     var y = position.y + 1;
-    if (pixelMode && pixelX != null && pixelY != null) {
-      x = pixelX;
-      y = pixelY;
+    if (reportMode == MouseReportMode.sgr &&
+        pixelMode &&
+        pixelX != null &&
+        pixelY != null) {
+      x = pixelX < 0 ? 0 : pixelX;
+      y = pixelY < 0 ? 0 : pixelY;
     }
 
     // Modifier bits: shift=4, alt=8, ctrl=16, motion=32.

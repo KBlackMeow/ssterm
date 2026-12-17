@@ -70,7 +70,6 @@ class TerminalSettings {
     this.widthProfile = 'modern',
     this.ambiguousDoubleWidth = false,
     this.detectLinks = true,
-    this.linkUnderlineOnHoverOnly = false,
   }) : themePresetId =
            TerminalThemePresets.all.containsKey(themePresetId) ||
                themePresetId == 'custom'
@@ -138,18 +137,15 @@ class TerminalSettings {
   /// 是否将 Unicode East_Asian_Width=A 的模糊宽度字符按双格处理；默认关闭。
   bool ambiguousDoubleWidth;
 
-  /// 是否识别终端文字中的 http/https 链接；开启后可点击打开。
+  /// 是否识别终端文字中的 http/https 及 OSC 8 链接；开启后可点击打开。
   bool detectLinks;
 
-  /// 链接下划线是否只在鼠标悬停时显示；默认常驻。触屏设备没有悬停，忽略此项。
-  bool linkUnderlineOnHoverOnly;
-
-  /// 终端视图应使用的链接显示方式；[touch] 表示当前是触屏平台。
+  /// 终端视图应使用的链接显示方式：桌面端仅悬停显示下划线，触屏端常驻下划线。
   TerminalLinkMode resolveLinkMode({required bool touch}) {
     if (!detectLinks) return TerminalLinkMode.disabled;
-    return linkUnderlineOnHoverOnly && !touch
-        ? TerminalLinkMode.underlineOnHover
-        : TerminalLinkMode.underline;
+    return touch
+        ? TerminalLinkMode.underline
+        : TerminalLinkMode.underlineOnHover;
   }
 
   bool get hasWallpaper =>
@@ -417,7 +413,6 @@ class TerminalSettings {
     String? widthProfile,
     bool? ambiguousDoubleWidth,
     bool? detectLinks,
-    bool? linkUnderlineOnHoverOnly,
   }) {
     return TerminalSettings(
       themePresetId: themePresetId ?? this.themePresetId,
@@ -441,8 +436,6 @@ class TerminalSettings {
       widthProfile: widthProfile ?? this.widthProfile,
       ambiguousDoubleWidth: ambiguousDoubleWidth ?? this.ambiguousDoubleWidth,
       detectLinks: detectLinks ?? this.detectLinks,
-      linkUnderlineOnHoverOnly:
-          linkUnderlineOnHoverOnly ?? this.linkUnderlineOnHoverOnly,
     );
   }
 
@@ -504,8 +497,6 @@ class TerminalSettings {
           ? json['ambiguousDoubleWidth'] as bool
           : false,
       detectLinks: json['detectLinks'] as bool? ?? true,
-      linkUnderlineOnHoverOnly:
-          json['linkUnderlineOnHoverOnly'] as bool? ?? false,
     );
   }
 
@@ -530,7 +521,6 @@ class TerminalSettings {
     'widthProfile': widthProfile,
     'ambiguousDoubleWidth': ambiguousDoubleWidth,
     'detectLinks': detectLinks,
-    'linkUnderlineOnHoverOnly': linkUnderlineOnHoverOnly,
   };
 
   static FontWeight _fontWeightFromString(String? s) => switch (s) {

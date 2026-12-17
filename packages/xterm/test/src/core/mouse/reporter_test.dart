@@ -52,7 +52,22 @@ void main() {
       expect(output, equals('\x1B[<0;17;42M'));
     });
 
-    test('report() supports urxvt mode', () {      final output = MouseReporter.report(
+    test('report() ignores pixel coordinates outside SGR mode', () {
+      final output = MouseReporter.report(
+        TerminalMouseButton.left,
+        TerminalMouseButtonState.down,
+        CellOffset(2, 1),
+        MouseReportMode.normal,
+        pixelMode: true,
+        pixelX: 300,
+        pixelY: 400,
+      );
+
+      expect(output, equals('\x1B[M #"'));
+    });
+
+    test('report() supports urxvt mode', () {
+      final output = MouseReporter.report(
         TerminalMouseButton.left,
         TerminalMouseButtonState.down,
         CellOffset(0, 0),

@@ -307,6 +307,10 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
 
   int? cursorOverride;
 
+  /// Monotonic counter incremented whenever OSC 4/10/11/12 overrides change,
+  /// so painters and layer caches can invalidate cached glyphs and lines.
+  int colorOverridesVersion = 0;
+
   /// Applies the native core's 259 color override words. `0xffffffff` means
   /// "use the theme value".
   void setColorOverrides(List<int> values) {
@@ -341,6 +345,7 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
     foregroundOverride = foreground;
     backgroundOverride = background;
     cursorOverride = cursor;
+    colorOverridesVersion++;
     notifyListeners();
   }
 

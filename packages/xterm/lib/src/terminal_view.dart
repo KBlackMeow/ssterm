@@ -205,6 +205,9 @@ class TerminalViewState extends State<TerminalView> {
   /// DECSCUSR-overridden cursor type. Null means use widget.cursorType.
   TerminalCursorType? _decscusrCursorType;
 
+  /// OSC 11-overridden background color (0xRRGGBB). Null means use theme.
+  int? _backgroundOverride;
+
   late TerminalController _controller;
 
   late ScrollController _scrollController;
@@ -238,6 +241,7 @@ class TerminalViewState extends State<TerminalView> {
     _mouseMode = widget.terminal.mouseMode;
     _decscusrCursorType =
         _cursorTypeFromDecscusr(widget.terminal.decscusrShape);
+    _backgroundOverride = widget.terminal.backgroundOverride;
     widget.terminal.addListener(_onTerminalStateChange);
     _focusNode.addListener(_onFocusChanged);
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
@@ -279,6 +283,7 @@ class TerminalViewState extends State<TerminalView> {
       _mouseMode = widget.terminal.mouseMode;
       _decscusrCursorType =
           _cursorTypeFromDecscusr(widget.terminal.decscusrShape);
+      _backgroundOverride = widget.terminal.backgroundOverride;
       widget.terminal.addListener(_onTerminalStateChange);
     }
     _shortcutManager.shortcuts = widget.shortcuts ?? defaultTerminalShortcuts;
@@ -458,9 +463,11 @@ class TerminalViewState extends State<TerminalView> {
       child: child,
     );
 
+    final baseBackground = _backgroundOverride == null
+        ? widget.theme.background
+        : Color(_backgroundOverride! | 0xFF000000);
     child = Container(
-      color:
-          widget.theme.background.withValues(alpha: widget.backgroundOpacity),
+      color: baseBackground.withValues(alpha: widget.backgroundOpacity),
       padding: widget.padding,
       child: child,
     );
@@ -732,12 +739,14 @@ class TerminalViewState extends State<TerminalView> {
     final isAlt = widget.terminal.isUsingAltBuffer;
     final mouseMode = widget.terminal.mouseMode;
     final newShape = widget.terminal.decscusrShape;
+    final newBackground = widget.terminal.backgroundOverride;
     final altChanged = isAlt != _wasInAltBuffer;
     final mouseModeChanged = mouseMode != _mouseMode;
     final shapeChanged =
         _cursorTypeFromDecscusr(newShape) != _decscusrCursorType;
+    final backgroundChanged = newBackground != _backgroundOverride;
 
-    if (altChanged || mouseModeChanged || shapeChanged) {
+    if (altChanged || mouseModeChanged || shapeChanged || backgroundChanged) {
       if (altChanged && !isAlt) {
         // Exiting alt buffer: scroll to the bottom of main buffer history.
         _scrollToBottom();
@@ -756,6 +765,7 @@ class TerminalViewState extends State<TerminalView> {
           _isAltBuffer = isAlt;
           _mouseMode = mouseMode;
           _decscusrCursorType = _cursorTypeFromDecscusr(newShape);
+          _backgroundOverride = newBackground;
         });
       }
     }

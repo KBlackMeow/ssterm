@@ -119,6 +119,13 @@ void main() {
       terminal.keyInput(TerminalKey.keyA, ctrl: true);
       expect(output.last, '\x1b[27;5;97~');
 
+      // Shift+letter at level 2 must not hijack plain uppercase text input.
+      expect(terminal.keyInput(TerminalKey.keyA, shift: true), isFalse);
+
+      // Shift+Enter at level 2 is encoded.
+      terminal.keyInput(TerminalKey.enter, shift: true);
+      expect(output.last, '\x1b[27;2;13~');
+
       terminal.setModifyOtherKeys(3);
       terminal.keyInput(TerminalKey.keyA);
       expect(output.last, '\x1b[27;1;97~');
@@ -135,8 +142,18 @@ void main() {
       terminal.keyInput(TerminalKey.keyA, ctrl: true);
       expect(output.last, '\x1b[97;5u');
 
+      // Unmodified Enter/Tab/Backspace stay legacy, while modified forms use CSI u.
       terminal.keyInput(TerminalKey.enter);
       expect(output.last, '\r');
+
+      terminal.keyInput(TerminalKey.enter, shift: true);
+      expect(output.last, '\x1b[13;2u');
+
+      terminal.keyInput(TerminalKey.enter, ctrl: true);
+      expect(output.last, '\x1b[13;5u');
+
+      // Plain Shift+letter stays normal text input.
+      expect(terminal.keyInput(TerminalKey.keyA, shift: true), isFalse);
     });
 
     test('encodes all keys when kitty report-all is enabled', () {
@@ -147,8 +164,15 @@ void main() {
       terminal.keyInput(TerminalKey.keyA);
       expect(output.last, '\x1b[97u');
 
+      // Standard functional keys keep CSI encoding rather than bogus PUA codes.
       terminal.keyInput(TerminalKey.arrowUp);
-      expect(output.last, '\x1b[57352u');
+      expect(output.last, '\x1b[A');
+
+      terminal.keyInput(TerminalKey.arrowUp, shift: true);
+      expect(output.last, '\x1b[1;2A');
+
+      terminal.keyInput(TerminalKey.f13);
+      expect(output.last, '\x1b[57376u');
 
       terminal.keyInput(TerminalKey.enter);
       expect(output.last, '\x1b[13u');

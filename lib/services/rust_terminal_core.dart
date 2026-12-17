@@ -354,6 +354,12 @@ class RustTerminalCore {
         'ssterm_terminal_hyperlink',
       );
     }
+    if (_library.providesSymbol('ssterm_terminal_hyperlink_epoch')) {
+      _hyperlinkEpoch = _library
+          .lookupFunction<_Uint64ValueNative, _Uint64ValueDart>(
+            'ssterm_terminal_hyperlink_epoch',
+          );
+    }
     if (_library.providesSymbol('ssterm_terminal_kitty_keyboard_flags')) {
       _kittyKeyboardFlags = _library
           .lookupFunction<_UintValueNative, _UintValueDart>(
@@ -404,6 +410,7 @@ class RustTerminalCore {
   late final _StringValueDart _title;
   late final _StringValueDart _workingDirectory;
   _HyperlinkCountDart? _hyperlinkCount;
+  _Uint64ValueDart? _hyperlinkEpoch;
   _HyperlinkDart? _hyperlink;
   _UintValueDart? _kittyKeyboardFlags;
   _UintValueDart? _modifyOtherKeys;
@@ -629,6 +636,12 @@ class RustTerminalCore {
   int get hyperlinkCount {
     _ensureOpen();
     return _hyperlinkCount?.call(_handle) ?? 0;
+  }
+
+  /// Monotonic counter incremented when RIS discards the hyperlink table.
+  int get hyperlinkEpoch {
+    _ensureOpen();
+    return _hyperlinkEpoch?.call(_handle) ?? 0;
   }
 
   /// Kitty progressive keyboard flags enabled by the program.

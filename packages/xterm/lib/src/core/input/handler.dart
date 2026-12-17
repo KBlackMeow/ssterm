@@ -125,25 +125,41 @@ class EnhancedKeyInputHandler implements TerminalInputHandler {
   }
 
   String? _encodeKitty(TerminalKeyboardEvent event, int flags) {
+    final reportAll = flags & 8 != 0;
+    final disambiguate = flags & 1 != 0;
+    final hasAnyModifier = event.shift || event.alt || event.ctrl;
+
+    // Standard functional keys (arrows, Home/End, Insert/Delete, PageUp/Down,
+    // F1-F12) use standard CSI functional sequences in the Kitty protocol,
+    // never PUA CSI u codepoints.
+    if (reportAll || (disambiguate && hasAnyModifier)) {
+      final standardFunctional = _encodeKittyStandardFunctional(event);
+      if (standardFunctional != null) return standardFunctional;
+    }
+
     final code = _keyCode(event.key);
     if (code == null) return null;
 
     final functional = code >= 0xE000;
-    final reportAll = flags & 8 != 0;
-    final disambiguate = flags & 1 != 0;
-    // Kitty keeps Enter/Tab/Backspace in their legacy form under the
-    // disambiguate flag so a crashed program cannot lock the user out of a
-    // shell. Escape and modified ASCII keys switch to CSI u.
     final legacyControl = event.key == TerminalKey.enter ||
+        event.key == TerminalKey.numpadEnter ||
         event.key == TerminalKey.tab ||
         event.key == TerminalKey.backspace;
-    final modified = event.ctrl || event.alt;
-    if (!reportAll &&
-        !(disambiguate &&
-            !functional &&
-            (event.key == TerminalKey.escape ||
-                (modified && !legacyControl) ||
-                (event.shift && event.alt)))) {
+    final hasCtrlOrAlt = event.ctrl || event.alt;
+
+    // Under Kitty's disambiguate flag (1):
+    // - Unmodified Enter/Tab/Backspace stay legacy so a crashed program cannot
+    //   lock the user out of a shell, while modified forms (e.g. Shift+Enter,
+    //   Ctrl+Enter) use CSI u.
+    // - Escape always uses CSI 27 u.
+    // - Printable keys use CSI u when Ctrl or Alt is held (Shift alone stays
+    //   normal text input).
+    final shouldDisambiguate = disambiguate &&
+        (event.key == TerminalKey.escape ||
+            (legacyControl && hasAnyModifier) ||
+            (!functional && !legacyControl && hasCtrlOrAlt) ||
+            (functional && hasAnyModifier));
+    if (!reportAll && !shouldDisambiguate) {
       return null;
     }
     final encodedModifiers = _modifierBits(event) + 1;
@@ -152,10 +168,55 @@ class EnhancedKeyInputHandler implements TerminalInputHandler {
         : '\x1b[${code};${encodedModifiers}u';
   }
 
+  String? _encodeKittyStandardFunctional(TerminalKeyboardEvent event) {
+    final mod = _modifierBits(event) + 1;
+    String csiLetter(String suffix) =>
+        mod == 1 ? '\x1b[$suffix' : '\x1b[1;$mod$suffix';
+    String csiTilde(int number) =>
+        mod == 1 ? '\x1b[$number~' : '\x1b[$number;$mod~';
+
+    return switch (event.key) {
+      TerminalKey.arrowUp => csiLetter('A'),
+      TerminalKey.arrowDown => csiLetter('B'),
+      TerminalKey.arrowRight => csiLetter('C'),
+      TerminalKey.arrowLeft => csiLetter('D'),
+      TerminalKey.home => csiLetter('H'),
+      TerminalKey.end => csiLetter('F'),
+      TerminalKey.insert => csiTilde(2),
+      TerminalKey.delete => csiTilde(3),
+      TerminalKey.pageUp => csiTilde(5),
+      TerminalKey.pageDown => csiTilde(6),
+      TerminalKey.f1 => csiLetter('P'),
+      TerminalKey.f2 => csiLetter('Q'),
+      TerminalKey.f3 => csiLetter('R'),
+      TerminalKey.f4 => csiLetter('S'),
+      TerminalKey.f5 => csiTilde(15),
+      TerminalKey.f6 => csiTilde(17),
+      TerminalKey.f7 => csiTilde(18),
+      TerminalKey.f8 => csiTilde(19),
+      TerminalKey.f9 => csiTilde(20),
+      TerminalKey.f10 => csiTilde(21),
+      TerminalKey.f11 => csiTilde(23),
+      TerminalKey.f12 => csiTilde(24),
+      _ => null,
+    };
+  }
+
   String? _encodeModifyOtherKeys(TerminalKeyboardEvent event, int level) {
-    final shouldEncode = level >= 3 ||
-        event.alt ||
-        (level >= 2 && (event.shift || event.ctrl));
+    final isControlOrSpace = event.key == TerminalKey.enter ||
+        event.key == TerminalKey.numpadEnter ||
+        event.key == TerminalKey.tab ||
+        event.key == TerminalKey.backspace ||
+        event.key == TerminalKey.escape ||
+        event.key == TerminalKey.space;
+    final shouldEncode = switch (level) {
+      >= 3 => true,
+      2 => event.ctrl || event.alt || (event.shift && isControlOrSpace),
+      1 => event.alt ||
+          (event.ctrl && event.shift) ||
+          (isControlOrSpace && (event.shift || event.ctrl)),
+      _ => false,
+    };
     if (!shouldEncode) return null;
 
     final code = _xtermCode(event.key, event.shift);
@@ -203,16 +264,8 @@ int? _keyCode(TerminalKey key) {
     TerminalKey.comma => 0x2c,
     TerminalKey.period => 0x2e,
     TerminalKey.slash => 0x2f,
-    TerminalKey.insert => 57348,
-    TerminalKey.delete => 57349,
-    TerminalKey.arrowLeft => 57350,
-    TerminalKey.arrowRight => 57351,
-    TerminalKey.arrowUp => 57352,
-    TerminalKey.arrowDown => 57353,
-    TerminalKey.pageUp => 57354,
-    TerminalKey.pageDown => 57355,
-    TerminalKey.home => 57356,
-    TerminalKey.end => 57357,
+    // Kitty PUA functional key codes (standard arrows/Home/End/Insert/Delete/
+    // PageUp/PageDown/F1-F12 keep their CSI/SS3 sequences via KeytabInputHandler).
     TerminalKey.capsLock => 57358,
     TerminalKey.scrollLock => 57359,
     TerminalKey.numLock => 57360,
@@ -225,9 +278,6 @@ int? _keyCode(TerminalKey key) {
 
 int? _functionKeyCode(TerminalKey key) {
   final index = key.index;
-  final f1 = TerminalKey.f1.index;
-  final f12 = TerminalKey.f12.index;
-  if (index >= f1 && index <= f12) return 57364 + index - f1;
   final f13 = TerminalKey.f13.index;
   final f24 = TerminalKey.f24.index;
   if (index >= f13 && index <= f24) return 57376 + index - f13;
