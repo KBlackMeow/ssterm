@@ -136,4 +136,29 @@ void main() {
       );
     }
   });
+
+  test('tab IndexedStack keys direct ExcludeFocus children by tab object', () {
+    // Regression: placing ObjectKey(_tabs[i]) on an inner RepaintBoundary
+    // instead of ExcludeFocus caused Flutter to reconcile IndexedStack
+    // children by index when an earlier tab closed, unmounting surviving tabs
+    // and wiping their AiAssistantOverlayState conversation history.
+    final source = File('lib/app/main_views.dart').readAsStringSync();
+    final bodyStart = source.indexOf('Widget _buildBody()');
+    final bodyEnd = source.indexOf(
+      'Widget _buildChromeBackgroundFill()',
+      bodyStart,
+    );
+    expect(bodyStart, isNonNegative);
+    expect(bodyEnd, greaterThan(bodyStart));
+    final body = source.substring(bodyStart, bodyEnd);
+    expect(
+      body,
+      matches(
+        RegExp(
+          r'ExcludeFocus\(\s*key:\s*ObjectKey\(_tabs\[i\]\),',
+          multiLine: true,
+        ),
+      ),
+    );
+  });
 }

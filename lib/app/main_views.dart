@@ -330,9 +330,9 @@ abstract class _TerminalHomeViewMethods extends _TerminalHomeSshMethods {
       children: [
         for (var i = 0; i < _tabs.length; i++)
           ExcludeFocus(
+            key: ObjectKey(_tabs[i]),
             excluding: i != _active,
             child: RepaintBoundary(
-              key: ObjectKey(_tabs[i]),
               child: _buildTabBody(_tabs[i]),
             ),
           ),
