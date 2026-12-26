@@ -241,6 +241,59 @@ class AgentToolRegistry {
           'max_matches': AgentToolParameter.integer(defaultValue: 50),
         },
       ),
+      const AgentToolDefinition(
+        name: 'list_sessions',
+        description:
+            'List other saved or active Agent sessions across tabs (excludes '
+            'the current session). Useful for seeing what other tabs are '
+            'working on or finding past conversations by title.',
+        parameters: {
+          'query': AgentToolParameter.string(
+            description: 'Optional case-insensitive title filter.',
+          ),
+          'limit': AgentToolParameter.integer(
+            defaultValue: 20,
+            description: 'Maximum number of sessions to return (1-50).',
+          ),
+        },
+      ),
+      const AgentToolDefinition(
+        name: 'search_sessions',
+        description:
+            'Search across other historical or active Agent sessions (titles, '
+            'messages, plans, and redacted tool summaries) to recall past '
+            'experience, fixes, or work done in another tab.',
+        parameters: {
+          'query': AgentToolParameter.string(
+            required: true,
+            description: 'Keyword(s) to search for across other sessions.',
+          ),
+          'limit': AgentToolParameter.integer(
+            defaultValue: 10,
+            description: 'Maximum number of matching sessions to return (1-25).',
+          ),
+        },
+      ),
+      const AgentToolDefinition(
+        name: 'read_session',
+        description:
+            'Read a bounded, redacted read-only snapshot of another Agent '
+            'session (messages, plan, and tool summaries) by session_id.',
+        parameters: {
+          'session_id': AgentToolParameter.string(
+            required: true,
+            description: 'The session_id returned by list_sessions or search_sessions.',
+          ),
+          'offset': AgentToolParameter.integer(
+            defaultValue: 0,
+            description: '0-based message index to start reading from.',
+          ),
+          'limit': AgentToolParameter.integer(
+            defaultValue: 20,
+            description: 'Maximum number of messages to return (1-64).',
+          ),
+        },
+      ),
     ];
 
     if (webSearchEnabled) {

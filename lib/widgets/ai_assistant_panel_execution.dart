@@ -72,6 +72,16 @@ extension _AiAgentExecutionExt on _AiAssistantOverlayState {
         );
       }
     }
+    if (AgentSessionReadTools.toolNames.contains(call.name)) {
+      final result = await AgentSessionReadTools(
+        registry: _sessionRegistry,
+        currentSessionId: _sessionStore.sessionId,
+      ).execute(call.name, call.arguments);
+      if (!mounted || gen != _generation) {
+        return const AgentToolExecution.stopped();
+      }
+      return _toolResult(call, result.content, isError: result.isError);
+    }
     if (call.isReadOutput ||
         call.isGrepOutput ||
         call.isReadFile ||

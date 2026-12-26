@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:io' show stdout, Directory, Platform;
+import 'dart:io' show stdout, Directory, File, Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -24,6 +24,7 @@ import '../services/agent_runner.dart';
 import '../services/file_backup_service.dart';
 import '../services/agent_session_store.dart';
 import '../services/agent_session_registry.dart';
+import '../services/agent_session_read_tools.dart';
 import '../services/agent_output_store.dart';
 import '../services/agent_stream_client_session.dart';
 import '../services/command_readonly.dart';
@@ -223,8 +224,16 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
     _customPanelSize = widget.initialSize;
     _sessionRegistry = widget.sessionRegistry ?? AgentSessionRegistry();
     final sessionId = _sessionRegistry.newSessionId();
-    _sessionStore = AgentSessionStore(sessionId: sessionId);
+    _sessionStore = _storeFor(sessionId);
     _outputStore = AgentOutputStore(sessionId: _sessionStore.sessionId);
+  }
+
+  AgentSessionStore _storeFor(String sessionId) {
+    final idx = _sessionRegistry.indexFile;
+    return AgentSessionStore(
+      file: idx == null ? null : File('${idx.parent.path}/$sessionId.json'),
+      sessionId: sessionId,
+    );
   }
 
   final _agentController = TextEditingController();
@@ -311,11 +320,22 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
     _agentRunner = null;
     _planMessage = null;
     _cancelPendingAgentPrompts();
+    if (_conversationHistory.isNotEmpty) {
+      _queueSessionSave();
+    }
+    final leaseToRelease = _sessionLease;
+    _sessionLease = null;
+    if (leaseToRelease != null) {
+      unawaited(
+        _pendingSessionWrite
+            .catchError((_) {})
+            .whenComplete(() => leaseToRelease.release()),
+      );
+    }
     _agentController.dispose();
     _scrollController.dispose();
     _agentInputFocusNode.dispose();
     _slashMenuLayoutRevision.dispose();
-    _sessionLease?.release();
     super.dispose();
   }
 
@@ -327,7 +347,9 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
   }
 
   Future<void> _continueSession() async {
-    final available = await _sessionRegistry.listAvailable();
+    final sessions = await _sessionRegistry.listAll(
+      excludeSessionId: _sessionStore.sessionId,
+    );
     if (!mounted) return;
     final selected = await showDialog<AgentSessionDescriptor>(
       context: context,
@@ -335,7 +357,8 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         child: _SessionPicker(
-          sessions: available,
+          sessions: sessions,
+          onReadSnapshot: _sessionRegistry.readSnapshot,
           onDelete: _deleteAvailableSession,
         ),
       ),
@@ -393,9 +416,12 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
     _pendingEditProposal = null;
     if (_agentBusy || _agentRunner?.state == AgentRunState.paused) {
       _cancelAgent();
+    } else if (_conversationHistory.isNotEmpty) {
+      _queueSessionSave();
     }
+    final previousWrite = _pendingSessionWrite;
     _sessionLease = lease;
-    _sessionStore = AgentSessionStore(sessionId: sessionId);
+    _sessionStore = _storeFor(sessionId);
     _outputStore = AgentOutputStore(sessionId: sessionId);
     _sessionNeedsTitle = lease == null || lease.session.title == 'New session';
     setState(() {
@@ -408,6 +434,7 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
       _agentLoopStatus = null;
     });
     if (restore) await _restoreSession();
+    await previousWrite.catchError((_) {});
     await previous?.release();
   }
 
@@ -572,38 +599,56 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
     }
   }
 
+  String _sessionTitleFrom(String text) {
+    final normalized = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (normalized.isEmpty) return 'New session';
+    return normalized.length <= 56
+        ? normalized
+        : '${normalized.substring(0, 56)}…';
+  }
+
   void _nameSessionFrom(String text) {
     if (!_sessionNeedsTitle) return;
     _sessionNeedsTitle = false;
-    final normalized = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-    final title = normalized.isEmpty
-        ? 'New session'
-        : normalized.length <= 56
-        ? normalized
-        : '${normalized.substring(0, 56)}…';
-    final lease = _sessionLease;
-    if (lease != null) {
-      unawaited(_sessionRegistry.touch(lease.session.id, title: title));
-      return;
-    }
+    final title = _sessionTitleFrom(text);
     final sessionId = _sessionStore.sessionId;
-    unawaited(_persistDraftSession(sessionId, title));
+    _pendingSessionWrite = _pendingSessionWrite
+        .then((_) => _ensureRegisteredSession(sessionId, title: title))
+        .catchError((_) {});
   }
 
-  Future<void> _persistDraftSession(String sessionId, String title) async {
+  Future<void> _ensureRegisteredSession(
+    String sessionId, {
+    String? title,
+    bool touchWhenPresent = true,
+  }) async {
+    final existingLease = _sessionLease;
+    if (existingLease != null && existingLease.session.id == sessionId) {
+      if (touchWhenPresent) {
+        await _sessionRegistry.touch(sessionId, title: title);
+      }
+      return;
+    }
     try {
       final lease = await _sessionRegistry.createAndAcquire(
         sessionId: sessionId,
-        title: title,
+        title: title ?? 'New session',
       );
       if (!mounted || _sessionStore.sessionId != sessionId) {
         await lease.release();
         return;
       }
       _sessionLease = lease;
+    } on AgentSessionUnavailableException {
+      // Session already exists in registry (e.g. concurrent retry).
+      if (touchWhenPresent) {
+        try {
+          await _sessionRegistry.touch(sessionId, title: title);
+        } catch (_) {}
+      }
     } catch (_) {
-      // Keep the current draft retryable on the next user message if the
-      // registry cannot be written (for example, a transient I/O failure).
+      // Keep the current draft retryable on the next turn if the registry
+      // cannot be written (for example, a transient I/O failure).
       if (mounted && _sessionStore.sessionId == sessionId) {
         _sessionNeedsTitle = true;
       }
@@ -794,20 +839,41 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
   }
 
   void _queueSessionSave() {
+    if (_conversationHistory.isEmpty) return;
     final sessionStore = _sessionStore;
+    final sessionId = sessionStore.sessionId;
     final planSteps = _agentRunner?.plan.isNotEmpty == true
         ? _agentRunner!.plan
         : _latestPlanSteps;
     final snapshot = AgentSessionSnapshot.fromHistory(
-      sessionId: sessionStore.sessionId,
+      sessionId: sessionId,
       history: _conversationHistory,
       plan: [
         for (final step in planSteps)
           {'step': step.step, 'status': step.status},
       ],
     );
+    if (snapshot.items.isEmpty &&
+        snapshot.plan.isEmpty &&
+        snapshot.toolHistory.isEmpty) {
+      return;
+    }
+    final fallbackTitle = snapshot.items
+        .where((item) => item.role == 'user')
+        .map((item) => _sessionTitleFrom(item.content))
+        .firstOrNull;
     _pendingSessionWrite = _pendingSessionWrite
-        .then((_) => sessionStore.save(snapshot))
+        .then((_) async {
+          await _ensureRegisteredSession(
+            sessionId,
+            title: _sessionLease == null ? fallbackTitle : null,
+            touchWhenPresent: false,
+          );
+          await sessionStore.save(snapshot);
+          try {
+            await _sessionRegistry.touch(sessionId);
+          } catch (_) {}
+        })
         .catchError((_) {});
   }
 
@@ -1188,9 +1254,14 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
 }
 
 class _SessionPicker extends StatefulWidget {
-  const _SessionPicker({required this.sessions, required this.onDelete});
+  const _SessionPicker({
+    required this.sessions,
+    required this.onReadSnapshot,
+    required this.onDelete,
+  });
 
-  final List<AgentSessionDescriptor> sessions;
+  final List<AgentSessionSummary> sessions;
+  final Future<AgentSessionSnapshot?> Function(String sessionId) onReadSnapshot;
   final Future<void> Function(AgentSessionDescriptor session) onDelete;
 
   @override
@@ -1198,25 +1269,91 @@ class _SessionPicker extends StatefulWidget {
 }
 
 class _SessionPickerState extends State<_SessionPicker> {
-  late List<AgentSessionDescriptor> _sessions;
+  late List<AgentSessionSummary> _sessions;
+  final _searchController = TextEditingController();
+  String _query = '';
+  String? _selectedId;
+  AgentSessionSnapshot? _previewSnapshot;
+  var _loadingPreview = false;
+  var _previewGeneration = 0;
+  var _narrowShowingPreview = false;
   String? _deleteError;
   String? _deletingSessionId;
+  var _copiedPreview = false;
 
   @override
   void initState() {
     super.initState();
     _sessions = List.of(widget.sessions);
+    if (_sessions.isNotEmpty) {
+      _selectSession(_sessions.first.session.id);
+    }
   }
 
-  Future<void> _delete(AgentSessionDescriptor session) async {
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  List<AgentSessionSummary> get _filteredSessions {
+    final needle = _query.trim().toLowerCase();
+    if (needle.isEmpty) return _sessions;
+    return _sessions
+        .where((s) => s.session.title.toLowerCase().contains(needle))
+        .toList(growable: false);
+  }
+
+  AgentSessionSummary? get _selectedSummary {
+    if (_selectedId == null) return null;
+    for (final s in _sessions) {
+      if (s.session.id == _selectedId) return s;
+    }
+    return null;
+  }
+
+  void _selectSession(String sessionId, {bool openNarrowPreview = false}) {
+    final gen = ++_previewGeneration;
     setState(() {
-      _deletingSessionId = session.id;
+      _selectedId = sessionId;
+      _previewSnapshot = null;
+      _loadingPreview = true;
+      _copiedPreview = false;
+      if (openNarrowPreview) _narrowShowingPreview = true;
+    });
+    unawaited(_loadPreview(sessionId, gen));
+  }
+
+  Future<void> _loadPreview(String sessionId, int gen) async {
+    final snapshot = await widget.onReadSnapshot(sessionId);
+    if (!mounted || gen != _previewGeneration) return;
+    setState(() {
+      _previewSnapshot = snapshot;
+      _loadingPreview = false;
+    });
+  }
+
+  Future<void> _delete(AgentSessionSummary summary) async {
+    if (summary.inUse) return;
+    setState(() {
+      _deletingSessionId = summary.session.id;
       _deleteError = null;
     });
     try {
-      await widget.onDelete(session);
+      await widget.onDelete(summary.session);
       if (!mounted) return;
-      setState(() => _sessions.remove(session));
+      final wasSelected = _selectedId == summary.session.id;
+      setState(() {
+        _sessions.removeWhere((s) => s.session.id == summary.session.id);
+        if (wasSelected) {
+          _selectedId = null;
+          _previewSnapshot = null;
+          _narrowShowingPreview = false;
+        }
+      });
+      if (wasSelected && _filteredSessions.isNotEmpty) {
+        _selectSession(_filteredSessions.first.session.id);
+      }
     } on AgentSessionUnavailableException {
       if (!mounted) return;
       setState(() {
@@ -1227,15 +1364,39 @@ class _SessionPickerState extends State<_SessionPicker> {
     }
   }
 
+  Future<void> _copyPreview() async {
+    final summary = _selectedSummary;
+    final snapshot = _previewSnapshot;
+    if (summary == null || snapshot == null) return;
+    final text = AgentSessionReadTools.formatSnapshot(
+      snapshot,
+      title: summary.session.title,
+      inUse: summary.inUse,
+      limit: snapshot.items.length.clamp(1, 64),
+    );
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    setState(() => _copiedPreview = true);
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copiedPreview = false);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.maybeOf(context);
     final foreground = colors?.foreground ?? _kFgActive;
     final foregroundDim = colors?.foregroundDim ?? _kFgInactive;
+    final screen = MediaQuery.sizeOf(context);
+    final wide = screen.width >= 760;
+    final dialogWidth = wide
+        ? math.min(860.0, screen.width - 48)
+        : math.min(480.0, screen.width - 24);
+    final dialogHeight = math.min(600.0, screen.height - 64);
 
     return SizedBox(
-      width: 480,
-      height: 560,
+      width: dialogWidth,
+      height: dialogHeight,
       child: PopupSurface(
         color: FrostedGlassStyle.menuFillSolid,
         radius: 16,
@@ -1246,9 +1407,20 @@ class _SessionPickerState extends State<_SessionPicker> {
             children: [
               Row(
                 children: [
+                  if (!wide && _narrowShowingPreview)
+                    IconButton(
+                      tooltip: 'Back to sessions',
+                      icon: Icon(
+                        Icons.arrow_back,
+                        color: foregroundDim,
+                        size: 18,
+                      ),
+                      onPressed: () =>
+                          setState(() => _narrowShowingPreview = false),
+                    ),
                   Expanded(
                     child: Text(
-                      'Continue session',
+                      'Agent sessions',
                       style: TextStyle(
                         color: foreground,
                         fontSize: 16,
@@ -1272,33 +1444,40 @@ class _SessionPickerState extends State<_SessionPicker> {
               ],
               const SizedBox(height: 8),
               Expanded(
-                child: _sessions.isEmpty
-                    ? Align(
-                        alignment: Alignment.topLeft,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 20),
-                          child: Text(
-                            'No available sessions.',
-                            style: TextStyle(color: foregroundDim),
+                child: wide
+                    ? Row(
+                        children: [
+                          SizedBox(
+                            width: 280,
+                            child: _buildListPane(
+                              foreground: foreground,
+                              foregroundDim: foregroundDim,
+                              openNarrowPreview: false,
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 12),
+                          VerticalDivider(
+                            width: 1,
+                            color: foregroundDim.withValues(alpha: 0.16),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: _buildPreviewPane(
+                              foreground: foreground,
+                              foregroundDim: foregroundDim,
+                            ),
+                          ),
+                        ],
                       )
-                    : ListView.separated(
-                        padding: EdgeInsets.zero,
-                        itemCount: _sessions.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 8),
-                        itemBuilder: (context, index) {
-                          final session = _sessions[index];
-                          final deleting = _deletingSessionId == session.id;
-                          return _SessionPickerCard(
-                            session: session,
-                            deleting: deleting,
-                            foreground: foreground,
-                            foregroundDim: foregroundDim,
-                            onSelect: () => Navigator.of(context).pop(session),
-                            onDelete: () => _delete(session),
-                          );
-                        },
+                    : _narrowShowingPreview
+                    ? _buildPreviewPane(
+                        foreground: foreground,
+                        foregroundDim: foregroundDim,
+                      )
+                    : _buildListPane(
+                        foreground: foreground,
+                        foregroundDim: foregroundDim,
+                        openNarrowPreview: true,
                       ),
               ),
             ],
@@ -1307,11 +1486,329 @@ class _SessionPickerState extends State<_SessionPicker> {
       ),
     );
   }
+
+  Widget _buildListPane({
+    required Color foreground,
+    required Color foregroundDim,
+    required bool openNarrowPreview,
+  }) {
+    final filtered = _filteredSessions;
+    return Column(
+      children: [
+        TextField(
+          controller: _searchController,
+          onChanged: (value) => setState(() => _query = value),
+          style: TextStyle(color: foreground, fontSize: 12),
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: 'Filter sessions…',
+            hintStyle: TextStyle(color: foregroundDim, fontSize: 12),
+            prefixIcon: Icon(Icons.search, size: 15, color: foregroundDim),
+            prefixIconConstraints: const BoxConstraints(
+              minWidth: 32,
+              minHeight: 32,
+            ),
+            suffixIcon: _query.isEmpty
+                ? null
+                : IconButton(
+                    icon: Icon(Icons.close, size: 14, color: foregroundDim),
+                    onPressed: () {
+                      _searchController.clear();
+                      setState(() => _query = '');
+                    },
+                  ),
+            filled: true,
+            fillColor: FrostedGlassStyle.panelFillSolid,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide.none,
+            ),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 10,
+              vertical: 8,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Expanded(
+          child: filtered.isEmpty
+              ? Align(
+                  alignment: Alignment.topLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 20),
+                    child: Text(
+                      _sessions.isEmpty
+                          ? 'No other sessions yet.'
+                          : 'No matching sessions.',
+                      style: TextStyle(color: foregroundDim, fontSize: 12),
+                    ),
+                  ),
+                )
+              : ListView.separated(
+                  padding: EdgeInsets.zero,
+                  itemCount: filtered.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 6),
+                  itemBuilder: (context, index) {
+                    final summary = filtered[index];
+                    final deleting = _deletingSessionId == summary.session.id;
+                    return _SessionPickerCard(
+                      summary: summary,
+                      selected: _selectedId == summary.session.id,
+                      deleting: deleting,
+                      foreground: foreground,
+                      foregroundDim: foregroundDim,
+                      onSelect: () => _selectSession(
+                        summary.session.id,
+                        openNarrowPreview: openNarrowPreview,
+                      ),
+                      onDelete: () => _delete(summary),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPreviewPane({
+    required Color foreground,
+    required Color foregroundDim,
+  }) {
+    final summary = _selectedSummary;
+    if (summary == null) {
+      return Center(
+        child: Text(
+          'Select a session to preview.',
+          style: TextStyle(color: foregroundDim, fontSize: 13),
+        ),
+      );
+    }
+    final snapshot = _previewSnapshot;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                summary.session.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: foreground,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (summary.inUse) ...[
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF38BDF8).withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: const Text(
+                  'In use · Read-only',
+                  style: TextStyle(
+                    color: Color(0xFF38BDF8),
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+            if (snapshot != null)
+              IconButton(
+                tooltip: _copiedPreview ? 'Copied' : 'Copy transcript',
+                icon: Icon(
+                  _copiedPreview ? Icons.check : Icons.copy_outlined,
+                  size: 16,
+                  color: foregroundDim,
+                ),
+                onPressed: _copyPreview,
+              ),
+          ],
+        ),
+        Text(
+          summary.session.updatedAt.toLocal().toString(),
+          style: TextStyle(color: foregroundDim, fontSize: 11),
+        ),
+        const SizedBox(height: 10),
+        Expanded(
+          child: _loadingPreview
+              ? Center(
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: foregroundDim,
+                    ),
+                  ),
+                )
+              : snapshot == null ||
+                    (snapshot.items.isEmpty &&
+                        snapshot.plan.isEmpty &&
+                        snapshot.toolHistory.isEmpty)
+              ? Center(
+                  child: Text(
+                    'No saved messages in this session yet.',
+                    style: TextStyle(color: foregroundDim, fontSize: 12),
+                  ),
+                )
+              : SelectionArea(
+                  child: ListView(
+                    padding: const EdgeInsets.only(right: 4),
+                    children: [
+                      if (snapshot.plan.isNotEmpty) ...[
+                        _previewSectionLabel('Plan', foregroundDim),
+                        const SizedBox(height: 4),
+                        PopupSurface(
+                          color: FrostedGlassStyle.panelFillSolid,
+                          radius: 8,
+                          child: Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                for (final step in snapshot.plan)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 2,
+                                    ),
+                                    child: Text(
+                                      '[${step['status'] ?? 'pending'}] ${step['step'] ?? ''}',
+                                      style: TextStyle(
+                                        color: foreground,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      for (final item in snapshot.items) ...[
+                        _previewMessageBubble(
+                          item,
+                          foreground: foreground,
+                          foregroundDim: foregroundDim,
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      if (snapshot.toolHistory.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        _previewSectionLabel(
+                          'Tool summaries (${snapshot.toolHistory.length})',
+                          foregroundDim,
+                        ),
+                        const SizedBox(height: 4),
+                        PopupSurface(
+                          color: FrostedGlassStyle.panelFillSolid,
+                          radius: 8,
+                          child: Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                for (final line in snapshot.toolHistory)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 2,
+                                    ),
+                                    child: Text(
+                                      '• $line',
+                                      style: TextStyle(
+                                        color: foregroundDim,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            if (summary.inUse)
+              Expanded(
+                child: Text(
+                  'Open in another Agent tab — read-only preview.',
+                  style: TextStyle(color: foregroundDim, fontSize: 11),
+                ),
+              )
+            else
+              FilledButton.icon(
+                onPressed: () => Navigator.of(context).pop(summary.session),
+                icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                label: const Text('Continue this session'),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _previewSectionLabel(String label, Color dim) => Text(
+    label,
+    style: TextStyle(
+      color: dim,
+      fontSize: 11,
+      fontWeight: FontWeight.w600,
+    ),
+  );
+
+  Widget _previewMessageBubble(
+    AgentSessionTranscriptItem item, {
+    required Color foreground,
+    required Color foregroundDim,
+  }) {
+    final isUser = item.role == 'user';
+    return PopupSurface(
+      color: isUser
+          ? const Color(0xFF263344)
+          : FrostedGlassStyle.panelFillSolid,
+      radius: 8,
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              isUser ? 'You' : 'Agent',
+              style: TextStyle(
+                color: foregroundDim,
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              item.content,
+              style: TextStyle(color: foreground, fontSize: 12, height: 1.4),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _SessionPickerCard extends StatefulWidget {
   const _SessionPickerCard({
-    required this.session,
+    required this.summary,
+    required this.selected,
     required this.deleting,
     required this.foreground,
     required this.foregroundDim,
@@ -1319,7 +1816,8 @@ class _SessionPickerCard extends StatefulWidget {
     required this.onDelete,
   });
 
-  final AgentSessionDescriptor session;
+  final AgentSessionSummary summary;
+  final bool selected;
   final bool deleting;
   final Color foreground;
   final Color foregroundDim;
@@ -1335,64 +1833,107 @@ class _SessionPickerCardState extends State<_SessionPickerCard> {
 
   @override
   Widget build(BuildContext context) {
+    final session = widget.summary.session;
+    final inUse = widget.summary.inUse;
+    final fill = widget.selected
+        ? const Color(0xFF263344)
+        : _hovered
+        ? const Color(0xFF303030)
+        : FrostedGlassStyle.panelFillSolid;
+
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: widget.deleting ? null : widget.onSelect,
         child: PopupSurface(
-          color: _hovered
-              ? const Color(0xFF303030)
-              : FrostedGlassStyle.panelFillSolid,
+          color: fill,
           radius: 10,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+            padding: const EdgeInsets.fromLTRB(10, 9, 4, 9),
             child: Row(
               children: [
-                Icon(Icons.forum_outlined, size: 16, color: widget.foreground),
-                const SizedBox(width: 10),
+                Icon(
+                  inUse ? Icons.visibility_outlined : Icons.forum_outlined,
+                  size: 15,
+                  color: inUse ? const Color(0xFF38BDF8) : widget.foreground,
+                ),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        widget.session.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: widget.foreground,
-                          fontWeight: FontWeight.w500,
-                        ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              session.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: widget.foreground,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          if (inUse) ...[
+                            const SizedBox(width: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(
+                                  0xFF38BDF8,
+                                ).withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(3),
+                              ),
+                              child: const Text(
+                                'In use',
+                                style: TextStyle(
+                                  color: Color(0xFF38BDF8),
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        widget.session.updatedAt.toLocal().toString(),
+                        session.updatedAt.toLocal().toString(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: widget.foregroundDim,
-                          fontSize: 11,
+                          fontSize: 10,
                         ),
                       ),
                     ],
                   ),
                 ),
-                IconButton(
-                  tooltip: 'Delete session',
-                  onPressed: widget.deleting ? null : widget.onDelete,
-                  icon: widget.deleting
-                      ? SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
+                if (!inUse)
+                  IconButton(
+                    tooltip: 'Delete session',
+                    onPressed: widget.deleting ? null : widget.onDelete,
+                    icon: widget.deleting
+                        ? SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: widget.foregroundDim,
+                            ),
+                          )
+                        : Icon(
+                            Icons.delete_outline,
+                            size: 16,
                             color: widget.foregroundDim,
                           ),
-                        )
-                      : Icon(
-                          Icons.delete_outline,
-                          size: 18,
-                          color: widget.foregroundDim,
-                        ),
-                ),
+                  ),
               ],
             ),
           ),
