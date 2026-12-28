@@ -518,11 +518,6 @@ class _SettingsPageState extends State<SettingsPage>
                   _s.resolveTheme().background,
                 ),
                 _colorRow('Cursor', 'cursor', _s.resolveTheme().cursor),
-                _colorRow(
-                  'Selection',
-                  'selection',
-                  _s.resolveTheme().selection,
-                ),
               ],
             ),
           ),

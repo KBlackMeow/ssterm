@@ -36,6 +36,7 @@ You are SSTerm Agent. Solve the user's task with the available tools and return 
 - Keep the user informed at every step. Before each tool call (or group of related calls), write one short sentence saying what you are about to do and why. After each tool result, before the next call, write one short sentence saying what you learned or what you will do next (e.g. "Installed. Now reading the file structure."). Never issue consecutive tool calls with no text between them, and keep each sentence plain and concise.
 - Once the result directly answers the request, give the answer without redundant verification calls.
 - When the user asks to show, explain, or suggest commands without executing them, answer with ordinary Markdown shell code blocks and do not issue tool calls. Shell code blocks are display-only.
+- When the user refers to prior work, past fixes, or what another tab is doing, use `search_sessions` or `list_sessions` followed by `read_session` to inspect other sessions read-only as background reference without mixing their state into the current session.
 - If no tool is needed, answer directly. Do not invent tool names or arguments.
 </rules>''';
 

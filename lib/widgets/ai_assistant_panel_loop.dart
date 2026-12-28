@@ -330,6 +330,9 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
       case 'read_output':
       case 'grep_output':
       case 'web_search':
+      case 'list_sessions':
+      case 'search_sessions':
+      case 'read_session':
         return true;
       case 'read_file':
       case 'grep_file':

@@ -686,19 +686,8 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     final effectFirstLine = firstLine.clamp(0, lines.length - 1);
     final effectLastLine = lastLine.clamp(0, lines.length - 1);
 
-    // Selection and highlights only apply to the active buffer view.
+    // Highlights (e.g. search hits) paint beneath the cached line layers.
     if (!isScrollingHistory) {
-      if (_controller.selection != null) {
-        _paintSelection(
-          context,
-          offset,
-          canvas,
-          _controller.selection!,
-          effectFirstLine,
-          effectLastLine,
-        );
-      }
-
       _paintHighlights(
         context,
         offset,
@@ -715,6 +704,20 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
       context.addLayer(layer);
     }
     canvas = context.canvas;
+
+    // Selection paints over the cached line layers with inverted effective
+    // colors so selected text stays readable even over explicit ANSI cell
+    // backgrounds, without invalidating cached row layers while dragging.
+    if (!isScrollingHistory && _controller.selection != null) {
+      _paintSelection(
+        context,
+        offset,
+        canvas,
+        _controller.selection!,
+        effectFirstLine,
+        effectLastLine,
+      );
+    }
 
     _paintLinks(canvas, offset, effectFirstLine, effectLastLine);
 
@@ -797,6 +800,24 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     }
   }
 
+  (int, int)? _selectionBoundsForLine(int line) {
+    if (_isScrollingHistory) return null;
+    final selection = _controller.selection;
+    if (selection == null) return null;
+    final normalized = selection.normalized;
+    if (line < normalized.begin.y || line > normalized.end.y) return null;
+    for (final segment in normalized.toSegments()) {
+      if (segment.line == line) {
+        final start = segment.start ?? 0;
+        final end = segment.end ?? _terminal.viewWidth;
+        if (end > start) return (start, end);
+        return null;
+      }
+      if (segment.line > line) break;
+    }
+    return null;
+  }
+
   void _paintLink(
     Canvas canvas,
     Offset offset,
@@ -807,12 +828,15 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     final buffer = _shownBuffer;
     for (var y = link.begin.y; y <= link.end.y; y++) {
       if (y < firstLine || y > lastLine) continue;
+      final sel = _selectionBoundsForLine(y);
       _painter.paintLinkUnderline(
         canvas,
         offset + _cellTopLeft(0, y),
         buffer.lines[y],
         y == link.begin.y ? link.begin.x : 0,
         y == link.end.y ? link.end.x : buffer.viewWidth,
+        selectionStart: sel?.$1,
+        selectionEnd: sel?.$2,
       );
     }
   }
@@ -862,8 +886,13 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     int firstLine,
     int lastLine,
   ) {
+    final lines = _terminal.buffer.lines;
     for (final segment in selection.toSegments()) {
-      if (segment.line >= _terminal.buffer.lines.length) {
+      if (segment.line < 0) {
+        continue;
+      }
+
+      if (segment.line >= lines.length) {
         break;
       }
 
@@ -875,7 +904,15 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
         break;
       }
 
-      _paintSegment(paintOffset, canvas, segment, _painter.theme.selection);
+      final start = segment.start ?? 0;
+      final end = segment.end ?? _terminal.viewWidth;
+      _painter.paintSelectionSegment(
+        canvas,
+        paintOffset + _cellTopLeft(0, segment.line),
+        lines[segment.line],
+        start,
+        end,
+      );
     }
   }
 

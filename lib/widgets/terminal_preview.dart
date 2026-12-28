@@ -167,7 +167,7 @@ class _TerminalPreviewState extends State<TerminalPreview> {
                             ),
                             TextSpan(
                               text: 'select',
-                              style: c(theme.foreground, bg: theme.selection),
+                              style: c(theme.background, bg: theme.foreground),
                             ),
                           ],
                         ),
