@@ -349,10 +349,13 @@ class TerminalSettings {
     Color lift(Color c, double amount) =>
         Color.lerp(c, const Color(0xFFFFFFFF), amount)!;
 
+    final foreground = lift(t.foreground, textLift);
     return TerminalTheme(
       cursor: lift(t.cursor, textLift),
-      selection: t.selection,
-      foreground: lift(t.foreground, textLift),
+      // Selection uses inverted foreground/background colors; mirror the
+      // resolved foreground here so callers inspecting theme.selection match.
+      selection: foreground,
+      foreground: foreground,
       background: t.background,
       black: t.black,
       red: lift(t.red, ansiLift),

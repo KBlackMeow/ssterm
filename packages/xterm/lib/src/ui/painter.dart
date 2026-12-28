@@ -95,6 +95,9 @@ class TerminalPainter {
     _plainAsciiStyle = null;
   }
 
+  /// Effective default foreground color, honoring OSC 10 overrides.
+  Color get effectiveForeground => _foregroundColor();
+
   /// Effective default background color, honoring OSC 11 overrides.
   Color get effectiveBackground => _backgroundColor();
 
@@ -155,6 +158,73 @@ class TerminalPainter {
       Rect.fromPoints(offset, endOffset),
       paint,
     );
+  }
+
+  /// Paints the selected column range `[start, end)` of [line] at [lineOffset]
+  /// (the top-left of column 0 of [line]) with inverted effective colors:
+  /// opaque [effectiveForeground] as the selection fill and opaque
+  /// [effectiveBackground] for all selected text, block elements, and
+  /// decorations.
+  void paintSelectionSegment(
+    Canvas canvas,
+    Offset lineOffset,
+    BufferLine line,
+    int start,
+    int end,
+  ) {
+    if (end <= start) return;
+
+    final cellWidth = _cellSize.width;
+    final cellHeight = _cellSize.height;
+    final selectionRect = Rect.fromLTWH(
+      lineOffset.dx + start * cellWidth,
+      lineOffset.dy,
+      (end - start) * cellWidth,
+      cellHeight,
+    );
+
+    final selectionBg = _foregroundColor().withValues(alpha: 1.0);
+    final selectionFg = _backgroundColor().withValues(alpha: 1.0);
+
+    canvas.save();
+    canvas.clipRect(selectionRect);
+
+    // Paint an opaque selection fill over any underlying cell backgrounds.
+    canvas.drawRect(selectionRect, Paint()..color = selectionBg);
+
+    if (line.length > 0) {
+      // Include a preceding double-width glyph whose trailing half begins at
+      // [start]; the outer clip keeps its unselected left half intact.
+      var firstCol = start.clamp(0, line.length);
+      if (firstCol > 0 && line.getWidth(firstCol - 1) == 2) {
+        firstCol--;
+      }
+      final lastCol = end.clamp(0, line.length);
+      final cellData = CellData.empty();
+
+      for (var i = firstCol; i < lastCol; i++) {
+        line.getCellData(i, cellData);
+        final charWidth = cellData.content >> CellContent.widthShift;
+        final cellOffset = lineOffset.translate(i * cellWidth, 0);
+        paintCellForeground(
+          canvas,
+          cellOffset,
+          cellData,
+          colorOverride: selectionFg,
+        );
+        paintCellUnderline(
+          canvas,
+          cellOffset,
+          cellData,
+          colorOverride: selectionFg,
+        );
+        if (charWidth == 2) {
+          i++;
+        }
+      }
+    }
+
+    canvas.restore();
   }
 
   /// Paints [line] to [canvas] at [offset]. The x offset of [offset] is usually
@@ -264,9 +334,15 @@ class TerminalPainter {
   }
 
   /// Paints the character in the cell represented by [cellData] to [canvas] at
-  /// [offset].
+  /// [offset]. When [colorOverride] is provided, the glyph is painted in that
+  /// exact color regardless of cell foreground, inverse, or faint attributes.
   @pragma('vm:prefer-inline')
-  void paintCellForeground(Canvas canvas, Offset offset, CellData cellData) {
+  void paintCellForeground(
+    Canvas canvas,
+    Offset offset,
+    CellData cellData, {
+    Color? colorOverride,
+  }) {
     final isGrapheme = cellData.content & CellContent.graphemeFlag != 0;
     final charCode = cellData.content & CellContent.codepointMask;
     if (charCode == 0) return;
@@ -276,12 +352,17 @@ class TerminalPainter {
     // Block elements (U+2580–U+259F): render directly as canvas shapes so they
     // tile seamlessly regardless of font metrics or line-height settings.
     if (!isGrapheme && charCode >= 0x2580 && charCode <= 0x259F) {
-      final cellFlags = cellData.flags;
-      var color = cellFlags & CellFlags.inverse == 0
-          ? resolveForegroundColor(cellData.foreground)
-          : resolveBackgroundColor(cellData.background);
-      if (cellFlags & CellFlags.faint != 0) {
-        color = color.withValues(alpha: 0.5);
+      late Color color;
+      if (colorOverride != null) {
+        color = colorOverride;
+      } else {
+        final cellFlags = cellData.flags;
+        color = cellFlags & CellFlags.inverse == 0
+            ? resolveForegroundColor(cellData.foreground)
+            : resolveBackgroundColor(cellData.background);
+        if (cellFlags & CellFlags.faint != 0) {
+          color = color.withValues(alpha: 0.5);
+        }
       }
       _paintBlockElement(canvas, offset, charCode, color);
       return;
@@ -299,18 +380,24 @@ class TerminalPainter {
       flags: cellData.flags & ~CellFlags.underline,
       content: cellData.content,
       textScaler: _textScaler,
+      colorOverride: colorOverride?.toARGB32(),
     );
     var paragraph = _paragraphCache.getLayoutFromCache(cacheKey);
 
     if (paragraph == null) {
       final cellFlags = cellData.flags;
 
-      var color = cellFlags & CellFlags.inverse == 0
-          ? resolveForegroundColor(cellData.foreground)
-          : resolveBackgroundColor(cellData.background);
+      late Color color;
+      if (colorOverride != null) {
+        color = colorOverride;
+      } else {
+        color = cellFlags & CellFlags.inverse == 0
+            ? resolveForegroundColor(cellData.foreground)
+            : resolveBackgroundColor(cellData.background);
 
-      if (cellData.flags & CellFlags.faint != 0) {
-        color = color.withValues(alpha: 0.5);
+        if (cellData.flags & CellFlags.faint != 0) {
+          color = color.withValues(alpha: 0.5);
+        }
       }
 
       final style = _textStyle.toTextStyle(
@@ -476,8 +563,15 @@ class TerminalPainter {
   }
 
   /// Draws an underline (or overline) for the cell, respecting underline style.
+  /// When [colorOverride] is provided, the decoration is drawn in that exact
+  /// color regardless of cell colors or faint attributes.
   @pragma('vm:prefer-inline')
-  void paintCellUnderline(Canvas canvas, Offset offset, CellData cellData) {
+  void paintCellUnderline(
+    Canvas canvas,
+    Offset offset,
+    CellData cellData, {
+    Color? colorOverride,
+  }) {
     final cellFlags = cellData.flags;
     final hasUnderline = cellFlags & CellFlags.underline != 0;
     final hasOverline = cellFlags & CellFlags.overline != 0;
@@ -487,16 +581,21 @@ class TerminalPainter {
     final charCode = cellData.content & CellContent.codepointMask;
     if (charCode == 0) return;
 
-    var color = cellFlags & CellFlags.inverse == 0
-        ? resolveForegroundColor(cellData.foreground)
-        : resolveBackgroundColor(cellData.background);
+    late Color color;
+    if (colorOverride != null) {
+      color = colorOverride;
+    } else {
+      color = cellFlags & CellFlags.inverse == 0
+          ? resolveForegroundColor(cellData.foreground)
+          : resolveBackgroundColor(cellData.background);
 
-    if (cellData.underlineColor != 0) {
-      color = _resolveUnderlineColor(cellData.underlineColor);
-    }
+      if (cellData.underlineColor != 0) {
+        color = _resolveUnderlineColor(cellData.underlineColor);
+      }
 
-    if (cellFlags & CellFlags.faint != 0) {
-      color = color.withValues(alpha: 0.5);
+      if (cellFlags & CellFlags.faint != 0) {
+        color = color.withValues(alpha: 0.5);
+      }
     }
 
     final doubleWidth = cellData.content >> CellContent.widthShift == 2;
@@ -528,14 +627,22 @@ class TerminalPainter {
 
   /// Underlines the cells of [line] from [from] up to [to] in the color of
   /// their text. Cells that the program underlined itself are left alone.
+  /// Columns inside `[selectionStart, selectionEnd)` are underlined in
+  /// [effectiveBackground] so they remain visible over the inverted selection.
   void paintLinkUnderline(
     Canvas canvas,
     Offset offset,
     BufferLine line,
     int from,
-    int to,
-  ) {
+    int to, {
+    int? selectionStart,
+    int? selectionEnd,
+  }) {
     final cellData = CellData.empty();
+    final selectedColor =
+        selectionStart != null && selectionEnd != null
+            ? _backgroundColor().withValues(alpha: 1.0)
+            : null;
     for (var i = from; i < to && i < line.length; i++) {
       line.getCellData(i, cellData);
       if (cellData.flags & CellFlags.underline != 0) continue;
@@ -543,10 +650,14 @@ class TerminalPainter {
               ~(CellFlags.underlineStyleMask | CellFlags.overline)) |
           CellFlags.underline;
       cellData.underlineColor = 0;
+      final isSelected = selectedColor != null &&
+          i >= selectionStart! &&
+          i < selectionEnd!;
       paintCellUnderline(
         canvas,
         offset.translate(i * _cellSize.width, 0),
         cellData,
+        colorOverride: isSelected ? selectedColor : null,
       );
     }
   }
