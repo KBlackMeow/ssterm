@@ -887,6 +887,18 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     int lastLine,
   ) {
     final lines = _terminal.buffer.lines;
+    final cellWidth = _painter.cellSize.width;
+    final visible = <({
+      int line,
+      int start,
+      int end,
+      Offset lineOffset,
+      double left,
+      double right,
+      double top,
+      double bottom,
+    })>[];
+
     for (final segment in selection.toSegments()) {
       if (segment.line < 0) {
         continue;
@@ -906,12 +918,47 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
 
       final start = segment.start ?? 0;
       final end = segment.end ?? _terminal.viewWidth;
+      if (end <= start) continue;
+
+      final lineOffset = paintOffset + _cellTopLeft(0, segment.line);
+      final nextLineTop = (paintOffset + _cellTopLeft(0, segment.line + 1)).dy;
+      visible.add((
+        line: segment.line,
+        start: start,
+        end: end,
+        lineOffset: lineOffset,
+        left: lineOffset.dx + start * cellWidth,
+        right: lineOffset.dx + end * cellWidth,
+        top: lineOffset.dy,
+        bottom: nextLineTop,
+      ));
+    }
+
+    if (visible.isEmpty) return;
+
+    _painter.paintSelectionBackground(
+      canvas,
+      [
+        for (final seg in visible)
+          (
+            line: seg.line,
+            left: seg.left,
+            right: seg.right,
+            top: seg.top,
+            bottom: seg.bottom,
+          ),
+      ],
+    );
+
+    for (final seg in visible) {
       _painter.paintSelectionSegment(
         canvas,
-        paintOffset + _cellTopLeft(0, segment.line),
-        lines[segment.line],
-        start,
-        end,
+        seg.lineOffset,
+        lines[seg.line],
+        seg.start,
+        seg.end,
+        bottom: seg.bottom,
+        paintBackground: false,
       );
     }
   }

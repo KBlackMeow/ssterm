@@ -51,6 +51,7 @@ class _SelectionHarness {
   final WidgetTester tester;
   final terminal = Terminal(maxLines: 200);
   final controller = TerminalController();
+  final scrollController = ScrollController();
   final focusNode = FocusNode();
   final boundaryKey = GlobalKey();
 
@@ -72,6 +73,7 @@ class _SelectionHarness {
               child: TerminalView(
                 terminal,
                 controller: controller,
+                scrollController: scrollController,
                 focusNode: focusNode,
                 theme: theme,
                 autofocus: autofocus,
@@ -191,6 +193,7 @@ class _SelectionHarness {
 
   void dispose() {
     controller.dispose();
+    scrollController.dispose();
     focusNode.dispose();
   }
 }
@@ -405,5 +408,151 @@ void main() {
     // Col 0 left edge stays darkBg (unselected); col 2 right edge is darkFg.
     expect(await harness.sampleCell(0, 0, rx: 0.05, ry: 0.95), _darkBg);
     expect(await harness.sampleCell(2, 0, rx: 0.95, ry: 0.95), _darkFg);
+  });
+
+  testWidgets(
+      'multi-line selection has no hairline seam between rows at fractional scroll offsets',
+      (tester) async {
+    final harness = _SelectionHarness(tester);
+    addTearDown(harness.dispose);
+    final theme = _makeTheme(background: _darkBg, foreground: _darkFg);
+
+    // Populate enough rows to scroll smoothly into the middle of history.
+    await harness.pump(
+      theme: theme,
+      output: List.generate(30, (i) => 'line $i').join('\r\n'),
+    );
+
+    // Select a multi-line range (with a partial first line, full middle lines,
+    // and a partial last line) across rows 6..9.
+    harness.controller.setSelection(
+      harness.terminal.buffer.createAnchor(2, 6),
+      harness.terminal.buffer.createAnchor(8, 9),
+    );
+
+    // Test multiple fractional scroll offsets (middle of scrollback).
+    for (final fractional in [180.25, 180.5, 180.75, 180.37]) {
+      harness.scrollController.jumpTo(fractional);
+      await tester.pump();
+
+      final boundary = harness.boundaryKey.currentContext!.findRenderObject()!
+          as RenderRepaintBoundary;
+      final startPt = boundary.globalToLocal(
+        harness.render.localToGlobal(
+          harness.render.getOffset(const CellOffset(4, 6)) +
+              Offset(harness.render.cellSize.width * 0.5,
+                  harness.render.cellSize.height * 0.5),
+        ),
+      );
+      final endPt = boundary.globalToLocal(
+        harness.render.localToGlobal(
+          harness.render.getOffset(const CellOffset(4, 9)) +
+              Offset(harness.render.cellSize.width * 0.5,
+                  harness.render.cellSize.height * 0.5),
+        ),
+      );
+
+      // Scan every vertical pixel in column 4 (blank space beyond 'line N'
+      // after col 7? Wait: col 6 is space on single-digit lines — use col 7
+      // where all of rows 6..9 are blank spaces, inside [2, 8)).
+      final blankStart = boundary.globalToLocal(
+        harness.render.localToGlobal(
+          harness.render.getOffset(const CellOffset(7, 6)) +
+              Offset(harness.render.cellSize.width * 0.5,
+                  harness.render.cellSize.height * 0.5),
+        ),
+      );
+      final px = blankStart.dx.floor();
+      final yStart = startPt.dy.ceil();
+      final yEnd = endPt.dy.floor();
+
+      final seamColors = <(int y, Color color)>[];
+      await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        final bytes = (await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        ))!;
+        for (var py = yStart; py <= yEnd; py++) {
+          final offset = (py * image.width + px) * 4;
+          final c = Color.fromARGB(
+            bytes.getUint8(offset + 3),
+            bytes.getUint8(offset),
+            bytes.getUint8(offset + 1),
+            bytes.getUint8(offset + 2),
+          );
+          if (c != _darkFg) {
+            seamColors.add((py, c));
+          }
+        }
+        image.dispose();
+      });
+
+      expect(
+        seamColors,
+        isEmpty,
+        reason: 'Unexpected hairline seam at scrollOffset=$fractional: '
+            '$seamColors',
+      );
+    }
+
+    // Also verify block selection mode has no hairline seam at fractional scroll.
+    harness.controller.setSelection(
+      harness.terminal.buffer.createAnchor(6, 6),
+      harness.terminal.buffer.createAnchor(10, 9),
+      mode: SelectionMode.block,
+    );
+    harness.scrollController.jumpTo(180.5);
+    await tester.pump();
+
+    final boundary = harness.boundaryKey.currentContext!.findRenderObject()!
+        as RenderRepaintBoundary;
+    final startPt = boundary.globalToLocal(
+      harness.render.localToGlobal(
+        harness.render.getOffset(const CellOffset(7, 6)) +
+            Offset(harness.render.cellSize.width * 0.5,
+                harness.render.cellSize.height * 0.5),
+      ),
+    );
+    final endPt = boundary.globalToLocal(
+      harness.render.localToGlobal(
+        harness.render.getOffset(const CellOffset(7, 9)) +
+            Offset(harness.render.cellSize.width * 0.5,
+                harness.render.cellSize.height * 0.5),
+      ),
+    );
+    final blockSeams = <(int y, Color color)>[];
+    await tester.runAsync(() async {
+      final image = await boundary.toImage();
+      final bytes = (await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      ))!;
+      final px = startPt.dx.floor();
+      for (var py = startPt.dy.ceil(); py <= endPt.dy.floor(); py++) {
+        final offset = (py * image.width + px) * 4;
+        final c = Color.fromARGB(
+          bytes.getUint8(offset + 3),
+          bytes.getUint8(offset),
+          bytes.getUint8(offset + 1),
+          bytes.getUint8(offset + 2),
+        );
+        if (c != _darkFg) {
+          blockSeams.add((py, c));
+        }
+      }
+      image.dispose();
+    });
+    expect(blockSeams, isEmpty);
+
+    // Non-overlapping 2-line selection (row 6 col 12..end, row 7 col 0..4):
+    // unselected columns on each row must remain _darkBg.
+    harness.controller.setSelection(
+      harness.terminal.buffer.createAnchor(12, 6),
+      harness.terminal.buffer.createAnchor(4, 7),
+      mode: SelectionMode.line,
+    );
+    await tester.pump();
+    expect(await harness.sampleCell(8, 6, ry: 0.5), _darkBg);
+    expect(await harness.sampleCell(13, 6, ry: 0.5), _darkFg);
+    expect(await harness.sampleCell(8, 7, ry: 0.5), _darkBg);
   });
 }

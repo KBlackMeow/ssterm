@@ -160,37 +160,125 @@ class TerminalPainter {
     );
   }
 
+  /// Paints the unified background fill for one or more visible selection
+  /// segments as closed rectilinear polygons with no shared interior edges,
+  /// avoiding subpixel antialiasing seams between adjacent rows when scrolled
+  /// to fractional pixel offsets.
+  void paintSelectionBackground(
+    Canvas canvas,
+    List<({int line, double left, double right, double top, double bottom})>
+        segments,
+  ) {
+    if (segments.isEmpty) return;
+
+    final path = Path();
+    var runStart = 0;
+
+    while (runStart < segments.length) {
+      var runEnd = runStart + 1;
+      while (runEnd < segments.length) {
+        final prev = segments[runEnd - 1];
+        final curr = segments[runEnd];
+        // Merge vertically adjacent rows whose horizontal spans overlap.
+        if (curr.line == prev.line + 1 &&
+            curr.left < prev.right &&
+            prev.left < curr.right) {
+          runEnd++;
+        } else {
+          break;
+        }
+      }
+
+      final first = segments[runStart];
+      final last = segments[runEnd - 1];
+
+      // Trace the outer boundary clockwise: top edge -> right staircase ->
+      // bottom edge -> left staircase. Skipping collinear intermediate points
+      // keeps rectangular/multi-line blocks minimal with zero interior edges.
+      path.moveTo(first.left, first.top);
+      path.lineTo(first.right, first.top);
+
+      for (var i = runStart; i < runEnd; i++) {
+        final seg = segments[i];
+        final next = i + 1 < runEnd ? segments[i + 1] : null;
+        if (next == null || next.right != seg.right) {
+          path.lineTo(seg.right, seg.bottom);
+          if (next != null) {
+            path.lineTo(next.right, seg.bottom);
+          }
+        }
+      }
+
+      path.lineTo(last.left, last.bottom);
+
+      for (var i = runEnd - 1; i >= runStart; i--) {
+        final seg = segments[i];
+        final prev = i > runStart ? segments[i - 1] : null;
+        if (prev == null || prev.left != seg.left) {
+          path.lineTo(seg.left, seg.top);
+          if (prev != null) {
+            path.lineTo(prev.left, seg.top);
+          }
+        }
+      }
+
+      path.close();
+      runStart = runEnd;
+    }
+
+    final selectionBg = _foregroundColor().withValues(alpha: 1.0);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = selectionBg
+        ..isAntiAlias = false,
+    );
+  }
+
   /// Paints the selected column range `[start, end)` of [line] at [lineOffset]
   /// (the top-left of column 0 of [line]) with inverted effective colors:
   /// opaque [effectiveForeground] as the selection fill and opaque
   /// [effectiveBackground] for all selected text, block elements, and
   /// decorations.
+  ///
+  /// When [paintBackground] is false, the caller has already painted the
+  /// unified selection background via [paintSelectionBackground] and only the
+  /// inverted glyphs and decorations are drawn.
   void paintSelectionSegment(
     Canvas canvas,
     Offset lineOffset,
     BufferLine line,
     int start,
-    int end,
-  ) {
+    int end, {
+    double? bottom,
+    bool paintBackground = true,
+  }) {
     if (end <= start) return;
 
     final cellWidth = _cellSize.width;
     final cellHeight = _cellSize.height;
-    final selectionRect = Rect.fromLTWH(
+    final selectionRect = Rect.fromLTRB(
       lineOffset.dx + start * cellWidth,
       lineOffset.dy,
-      (end - start) * cellWidth,
-      cellHeight,
+      lineOffset.dx + end * cellWidth,
+      bottom ?? (lineOffset.dy + cellHeight),
     );
 
     final selectionBg = _foregroundColor().withValues(alpha: 1.0);
     final selectionFg = _backgroundColor().withValues(alpha: 1.0);
 
     canvas.save();
-    canvas.clipRect(selectionRect);
+    canvas.clipRect(selectionRect, doAntiAlias: false);
 
-    // Paint an opaque selection fill over any underlying cell backgrounds.
-    canvas.drawRect(selectionRect, Paint()..color = selectionBg);
+    if (paintBackground) {
+      // Paint an opaque selection fill over any underlying cell backgrounds.
+      canvas.drawRect(
+        selectionRect,
+        Paint()
+          ..color = selectionBg
+          ..isAntiAlias = false,
+      );
+    }
 
     if (line.length > 0) {
       // Include a preceding double-width glyph whose trailing half begins at
