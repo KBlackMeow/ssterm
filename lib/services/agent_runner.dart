@@ -7,6 +7,7 @@ import 'agent_execution_budget.dart';
 import 'agent_model.dart';
 import 'agent_repeat_guard.dart';
 import 'agent_stream_client_session.dart';
+import 'agent_stream_degeneration_guard.dart';
 import 'agent_tool_batch.dart';
 import 'agent_tool_contract.dart';
 import 'agent_tool_registry.dart';
@@ -244,7 +245,9 @@ class AgentRunner {
                   content: text.isEmpty ? null : text,
                   reasoningContent: reply.reasoning.isEmpty
                       ? null
-                      : reply.reasoning,
+                      : AgentStreamDegenerationGuard.sanitizeReasoning(
+                          reply.reasoning,
+                        ),
                   thinkingBlocks: reply.thinkingBlocks,
                 ),
         );
@@ -623,23 +626,87 @@ class AgentRunner {
     }
   }
 
+  static const _maxDegenerationRetries = 2;
+
+  void _sanitizeHistoryReasoning() {
+    for (var i = 0; i < history.length; i++) {
+      final item = history[i];
+      final raw = item.reasoningContent;
+      if (raw == null || item.toolCalls.isEmpty) continue;
+      final cleaned = AgentStreamDegenerationGuard.sanitizeReasoning(raw);
+      if (cleaned != raw) {
+        history[i] = AgentConversationItem.assistantToolCalls(
+          item.toolCalls,
+          content: item.content,
+          reasoningContent: cleaned,
+          thinkingBlocks: item.thinkingBlocks,
+        );
+      }
+    }
+  }
+
   Future<AgentModelReply> _readResponse() async {
     var recoveredContext = false;
+    var degenerationRetries = 0;
     const maxAttempts = AgentStreamRetryPolicy.maxRateLimitRetries + 1;
-    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+    var attempt = 1;
+    while (attempt <= maxAttempts) {
       if (isCancelled) throw const _RunCancelled();
       var reply = const AgentModelReply();
+      final degenerationGuard = AgentStreamDegenerationGuard();
       try {
         await _active(() async {
           await for (final event in model.stream(List.unmodifiable(history))) {
             if (isCancelled) throw const _RunCancelled();
+            final detection = degenerationGuard.add(event);
+            if (detection != null) {
+              throw _StreamDegenerated(detection);
+            }
             reply = reply.add(event);
             _emit(AgentResponseUpdated(reply));
           }
         }());
+        if (degenerationRetries > 0) {
+          _emit(const AgentStatusChanged(null));
+        }
         return reply;
       } on _RunCancelled {
         rethrow;
+      } on _StreamDegenerated catch (degenerated) {
+        if (isCancelled) throw const _RunCancelled();
+        model.reset();
+        degenerationRetries++;
+        _emit(const AgentResponseDiscarded());
+        _sanitizeHistoryReasoning();
+        final detection = degenerated.detection;
+        log?.call(
+          'stream_degeneration channel=${detection.channel} '
+          'kind=${detection.kind.name} detail="${detection.detail}" '
+          'retry=$degenerationRetries/$_maxDegenerationRetries',
+        );
+        if (degenerationRetries > _maxDegenerationRetries) {
+          _emit(const AgentStatusChanged(null));
+          final reason = detection.kind == StreamDegenerationKind.protocolLeak
+              ? 'leaked internal protocol markup'
+              : 'entered a repetition loop';
+          throw StateError(
+            'Model output $reason in ${detection.channel} '
+            '(${detection.detail}) and did not recover after '
+            '$_maxDegenerationRetries retries. Try starting a new session, '
+            'compressing context, or disabling thinking mode.',
+          );
+        }
+        _emit(
+          AgentStatusChanged(
+            'Detected abnormal model output loop. '
+            'Retrying ($degenerationRetries/$_maxDegenerationRetries)…',
+          ),
+        );
+        await _active(_delay(const Duration(milliseconds: 500)));
+        if (isCancelled) throw const _RunCancelled();
+        _emit(const AgentResponseStarted());
+        _emit(const AgentStatusChanged('Retrying request…'));
+        continue;
       } catch (error) {
         if (isCancelled) throw const _RunCancelled();
         final empty =
@@ -657,6 +724,7 @@ class AgentRunner {
           await _compact(force: true);
           if (isCancelled) throw const _RunCancelled();
           model.reset();
+          attempt++;
           continue;
         }
         final rateLimited =
@@ -729,6 +797,7 @@ class AgentRunner {
         if (rateLimited || serverError) {
           _emit(const AgentStatusChanged('Retrying request…'));
         }
+        attempt++;
       }
     }
     throw StateError('Model retry attempts exhausted.');
@@ -737,4 +806,9 @@ class AgentRunner {
 
 class _RunCancelled implements Exception {
   const _RunCancelled();
+}
+
+class _StreamDegenerated implements Exception {
+  const _StreamDegenerated(this.detection);
+  final StreamDegenerationDetection detection;
 }

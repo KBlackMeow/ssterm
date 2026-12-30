@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'agent_stream_degeneration_guard.dart';
 import 'agent_tool_contract.dart';
 
 /// Translates the shared tool contract to native provider shapes and parses
@@ -145,7 +146,10 @@ class AgentProviderTools {
           'role': 'assistant',
           'content': item.content,
           if (includeReasoningContent && item.reasoningContent != null)
-            'reasoning_content': item.reasoningContent,
+            'reasoning_content':
+                AgentStreamDegenerationGuard.sanitizeReasoning(
+                  item.reasoningContent!,
+                ),
           'tool_calls': [
             for (final call in item.toolCalls)
               {
@@ -397,7 +401,10 @@ class AgentProviderTools {
         messages.add({
           'role': 'assistant',
           'content': item.content ?? '',
-          if (item.reasoningContent != null) 'thinking': item.reasoningContent,
+          if (item.reasoningContent != null)
+            'thinking': AgentStreamDegenerationGuard.sanitizeReasoning(
+              item.reasoningContent!,
+            ),
           'tool_calls': [
             for (final call in item.toolCalls)
               {
