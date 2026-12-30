@@ -263,6 +263,20 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
     } catch (_) {
       homeDir = null;
     }
+    final writeBlocked = SensitivePathPolicy.writeBlockReason(
+      preview.resolvedPath,
+      homeDir: homeDir,
+    );
+    if (writeBlocked != null) {
+      _logAgent(
+        '${tp}iter=$iter file_write_blocked path=${_logQuote(preview.resolvedPath)}',
+      );
+      return _toolResult(
+        call,
+        '[File write blocked] $writeBlocked',
+        isError: true,
+      );
+    }
     final highRiskWarning = SensitivePathPolicy.assessWritePath(
       preview.resolvedPath,
       workspaceRoot: adapter.currentDirectory,
@@ -553,6 +567,20 @@ extension _AiAgentToolingExt on _AiAssistantOverlayState {
       homeDir = await adapter.homeDirectory();
     } catch (_) {
       homeDir = null;
+    }
+    final editBlocked = SensitivePathPolicy.writeBlockReason(
+      preview.resolvedPath,
+      homeDir: homeDir,
+    );
+    if (editBlocked != null) {
+      _logAgent(
+        '${tp}iter=$iter file_edit_blocked path=${_logQuote(preview.resolvedPath)}',
+      );
+      return _toolResult(
+        call,
+        '[File edit blocked] $editBlocked',
+        isError: true,
+      );
     }
     final highRiskWarning = SensitivePathPolicy.assessWritePath(
       preview.resolvedPath,

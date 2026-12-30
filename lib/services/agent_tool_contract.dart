@@ -382,6 +382,10 @@ class AgentConversationItem {
   final List<AgentToolCall> toolCalls;
   final List<AgentToolResult> toolResults;
 
+  /// Optional creation timestamp for UI display and session snapshot
+  /// persistence. Never serialized to provider wire payloads.
+  final DateTime? timestamp;
+
   const AgentConversationItem._({
     this.role,
     this.content,
@@ -390,24 +394,33 @@ class AgentConversationItem {
     this.images = const [],
     this.toolCalls = const [],
     this.toolResults = const [],
+    this.timestamp,
   });
 
   const AgentConversationItem.text({
     required String role,
     required String content,
     List<AgentImageAttachment> images = const [],
-  }) : this._(role: role, content: content, images: images);
+    DateTime? timestamp,
+  }) : this._(
+         role: role,
+         content: content,
+         images: images,
+         timestamp: timestamp,
+       );
 
   AgentConversationItem.assistantToolCalls(
     Iterable<AgentToolCall> calls, {
     String? content,
     String? reasoningContent,
     List<AgentThinkingBlock> thinkingBlocks = const [],
+    DateTime? timestamp,
   }) : this._(
          content: content,
          reasoningContent: reasoningContent,
          thinkingBlocks: List.unmodifiable(thinkingBlocks),
          toolCalls: List.unmodifiable(calls),
+         timestamp: timestamp,
        );
 
   AgentConversationItem.toolResults(Iterable<AgentToolResult> results)

@@ -33,6 +33,46 @@ LlmStreamEvent? _usageDiagnostics(ProviderTokenUsage usage) {
 
 // ── OpenAI-compatible (OpenAI, DeepSeek, etc.) ──────────────────────────
 
+/// Whether OpenAI-compatible requests to [provider]/[model] should replay
+/// sanitized `reasoning_content` on assistant tool-call turns.
+bool _shouldIncludeOpenAiReasoning(ProviderConfig provider, String model) {
+  if (provider.id == 'deepseek' ||
+      provider.id == 'glm' ||
+      provider.id == 'kimi' ||
+      provider.id == 'qwen') {
+    return true;
+  }
+  final lower = model.toLowerCase();
+  return lower.contains('deepseek') ||
+      lower.contains('kimi') ||
+      lower.contains('glm-') ||
+      lower.contains('qwen3') ||
+      lower.contains('qwq');
+}
+
+/// Whether [provider]/[model] strictly requires `reasoning_content` to be
+/// present (at least as `""`) on every assistant tool-call message while
+/// thinking mode is active.
+bool _requiresOpenAiReasoningField(
+  ProviderConfig provider,
+  String model,
+  AgentReasoningLevel? reasoningLevel,
+) {
+  if (reasoningLevel == AgentReasoningLevel.disabled) return false;
+  if (provider.id == 'deepseek') return true;
+  final lower = model.toLowerCase();
+  return lower.contains('deepseek-reasoner') ||
+      lower.contains('deepseek-r1') ||
+      lower.contains('deepseek-v3.2') ||
+      lower.contains('deepseek-v4');
+}
+
+bool _openAiSupportsReasoningEffort(ProviderConfig provider, String model) {
+  if (provider.id != 'chatgpt') return false;
+  final lower = model.toLowerCase();
+  return RegExp(r'^(?:o[134]\b|o[134]-|gpt-5)').hasMatch(lower);
+}
+
 Future<LlmResponse> _callOpenAiCompatible(
   ProviderConfig provider,
   String model,
@@ -58,7 +98,15 @@ Future<LlmResponse> _callOpenAiCompatible(
           {'role': 'system', 'content': systemPrompt},
           ...AgentProviderTools.openAiMessages(
             messages,
-            includeReasoningContent: provider.id == 'deepseek',
+            includeReasoningContent: _shouldIncludeOpenAiReasoning(
+              provider,
+              model,
+            ),
+            requireReasoningContent: _requiresOpenAiReasoningField(
+              provider,
+              model,
+              reasoningLevel,
+            ),
           ),
         ],
         'max_tokens': maxOutputTokens ?? provider.maxOutputTokensFor(model),
@@ -71,7 +119,8 @@ Future<LlmResponse> _callOpenAiCompatible(
                 ? 'disabled'
                 : 'enabled',
           },
-        if (provider.id == 'deepseek' &&
+        if ((provider.id == 'deepseek' ||
+                _openAiSupportsReasoningEffort(provider, model)) &&
             reasoningLevel != null &&
             reasoningLevel != AgentReasoningLevel.disabled)
           'reasoning_effort': reasoningLevel.name,
@@ -553,7 +602,15 @@ Stream<LlmStreamEvent> _streamOpenAi(
         {'role': 'system', 'content': systemPrompt},
         ...AgentProviderTools.openAiMessages(
           messages,
-          includeReasoningContent: isDeepSeek || provider.id == 'glm',
+          includeReasoningContent: _shouldIncludeOpenAiReasoning(
+            provider,
+            model,
+          ),
+          requireReasoningContent: _requiresOpenAiReasoningField(
+            provider,
+            model,
+            reasoningLevel,
+          ),
         ),
       ],
       'max_tokens': maxOutputTokens ?? provider.maxOutputTokensFor(model),
@@ -581,7 +638,8 @@ Stream<LlmStreamEvent> _streamOpenAi(
               ? 'disabled'
               : 'enabled',
         },
-      if (isDeepSeek && reasoningLevel != AgentReasoningLevel.disabled)
+      if ((isDeepSeek || _openAiSupportsReasoningEffort(provider, model)) &&
+          reasoningLevel != AgentReasoningLevel.disabled)
         'reasoning_effort': (reasoningLevel ?? AgentReasoningLevel.high).name,
       if (withJsonMode) 'response_format': const {'type': 'json_object'},
     };
@@ -905,7 +963,10 @@ Stream<LlmStreamEvent> _streamGemini(
           }
         }
         final text = part['text'] as String?;
-        if (text != null && text.isNotEmpty) yield LlmStreamEvent('text', text);
+        if (text != null && text.isNotEmpty) {
+          final isThought = part['thought'] == true;
+          yield LlmStreamEvent(isThought ? 'reasoning' : 'text', text);
+        }
       }
     } catch (_) {}
   }
@@ -1047,26 +1108,35 @@ Stream<LlmStreamEvent> _streamOllama(
     ...AgentProviderTools.ollamaMessages(messages),
   ];
 
-  final body = {
-    'model': model,
-    'messages': apiMessages,
-    if (tools.isNotEmpty) 'tools': AgentProviderTools.ollamaTools(tools),
-    'stream': true,
-    if (reasoningLevel != null)
-      'think': _ollamaThinkValue(model, reasoningLevel),
-    // Ollama's native JSON mode: constrains output to valid JSON.
-    if (jsonMode) 'format': 'json',
-    'options': {
-      'num_predict': maxOutputTokens ?? provider.maxOutputTokensFor(model),
-    },
-  };
+  Future<HttpClientResponse> send({required bool includeThink}) async {
+    final body = {
+      'model': model,
+      'messages': apiMessages,
+      if (tools.isNotEmpty) 'tools': AgentProviderTools.ollamaTools(tools),
+      'stream': true,
+      if (includeThink && reasoningLevel != null)
+        'think': _ollamaThinkValue(model, reasoningLevel),
+      // Ollama's native JSON mode: constrains output to valid JSON.
+      if (jsonMode) 'format': 'json',
+      'options': {
+        'num_predict': maxOutputTokens ?? provider.maxOutputTokensFor(model),
+      },
+    };
+    final request = await client.postUrl(Uri.parse(url));
+    _applyGatewayHeaders(request, client, url);
+    request.headers.set('Content-Type', 'application/json; charset=utf-8');
+    request.add(utf8.encode(jsonEncode(body)));
+    return request.close();
+  }
 
-  final request = await client.postUrl(Uri.parse(url));
-
-  _applyGatewayHeaders(request, client, url);
-  request.headers.set('Content-Type', 'application/json; charset=utf-8');
-  request.add(utf8.encode(jsonEncode(body)));
-  final response = await request.close();
+  var response = await send(includeThink: reasoningLevel != null);
+  // Local models that do not support thinking reject `think` with HTTP 400.
+  // Retry once without `think` so defaulting to high reasoning never breaks
+  // non-reasoning Ollama models.
+  if (response.statusCode == 400 && reasoningLevel != null) {
+    await response.drain<void>();
+    response = await send(includeThink: false);
+  }
 
   if (response.statusCode != 200) {
     final errorBody = await response.transform(utf8.decoder).join();

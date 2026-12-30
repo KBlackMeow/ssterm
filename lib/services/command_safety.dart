@@ -506,7 +506,10 @@ class CommandSafety {
       for (final raw in lines) {
         final line = raw.trim();
         if (line.isEmpty) continue;
-        if (re.firstMatch(line) != null) {
+        final candidate = rule.id == 'sensitive-exfil'
+            ? SensitivePathPolicy.stripHttpUrls(line)
+            : line;
+        if (re.firstMatch(candidate) != null) {
           return DangerVerdict(
             patternId: 'builtin:${rule.id}',
             label: rule.label,

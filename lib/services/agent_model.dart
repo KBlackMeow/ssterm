@@ -18,6 +18,9 @@ class LlmAgentModel implements AgentModel {
     AgentStreamClientSession? session,
     String? conversationId,
     this.planEnabled,
+    this.notesEnabled,
+    this.exploreEnabled,
+    this.reasoningLevel,
   }) : _session =
            session ?? AgentStreamClientSession(conversationId: conversationId);
 
@@ -26,18 +29,39 @@ class LlmAgentModel implements AgentModel {
   /// Evaluated per request so a run can start advertising `update_plan` once
   /// it proves multi-step.
   final bool Function()? planEnabled;
+
+  /// Whether `update_notes` working memory tool is offered.
+  final bool Function()? notesEnabled;
+
+  /// Whether the read-only `explore` subagent tool is offered.
+  final bool Function()? exploreEnabled;
+
+  /// Optional per-request reasoning effort override (for example, escalated
+  /// to [AgentReasoningLevel.high] when semantic stall detection triggers).
+  final AgentReasoningLevel? Function()? reasoningLevel;
+
   final AgentStreamClientSession _session;
   void Function()? _cancel;
 
   @override
   Stream<LlmStreamEvent> stream(List<AgentConversationItem> messages) async* {
+    final plan = planEnabled?.call();
+    final notes = notesEnabled?.call();
+    final explore = exploreEnabled?.call();
+    final reasoning = reasoningLevel?.call();
     final request = LlmService.chatStream(
       config: config,
       messages: messages,
       session: _session,
-      profile: planEnabled == null
+      profile:
+          plan == null && notes == null && explore == null && reasoning == null
           ? null
-          : AgentRequestProfile(planEnabled: planEnabled!()),
+          : AgentRequestProfile(
+              planEnabled: plan ?? false,
+              notesEnabled: notes ?? false,
+              exploreEnabled: explore ?? false,
+              reasoningLevel: reasoning,
+            ),
     );
     _cancel = request.cancel;
     try {

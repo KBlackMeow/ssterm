@@ -8,6 +8,7 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
   Future<void> _agentRespond(
     String userText, {
     List<AgentImageAttachment> images = const [],
+    DateTime? timestamp,
   }) async {
     final gen = ++_generation;
     _continuableNotice = null;
@@ -37,12 +38,24 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
           : '<command_environment>$environment</command_environment>\n\n$userText';
     }
     _conversationHistory.add(
-      AgentConversationItem.text(role: 'user', content: body, images: images),
+      AgentConversationItem.text(
+        role: 'user',
+        content: body,
+        images: images,
+        timestamp: timestamp ?? DateTime.now(),
+      ),
     );
     await SkillService.startupReady;
     if (!mounted || gen != _generation) return;
     final turnId = ++_agentTurnSeq;
     _planMessage = null;
+    var activeReasoningLevel = AgentReasoningLevel.high;
+    final taskNotesStore = config.taskNotesEnabled
+        ? AgentTaskNotesStore(
+            sessionId: _sessionStore.sessionId,
+            taskId: 'turn-$turnId',
+          )
+        : null;
     late final AgentRunner runner;
     runner = AgentRunner(
       history: _conversationHistory,
@@ -50,6 +63,9 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
         config,
         conversationId: _sessionStore.sessionId,
         planEnabled: () => config.planToolEnabled,
+        notesEnabled: () => config.taskNotesEnabled,
+        exploreEnabled: () => true,
+        reasoningLevel: () => activeReasoningLevel,
       ),
       contextBudget: AgentContextBudget.forContextWindow(
         config.resolvedModel == null
@@ -60,6 +76,18 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
       lastPromptTokenCount: _lastAgentPromptTokenCount,
       isConcurrentReadOnly: (call) => _isConcurrentReadOnlyCall(call, config),
       maxReadOnlyConcurrency: 4,
+      saveOutput: (output) async {
+        try {
+          return await _outputStore.save(output);
+        } catch (_) {
+          return null;
+        }
+      },
+      taskNotes: taskNotesStore,
+      hookRunner: _hookRunner,
+      sessionId: _sessionStore.sessionId,
+      workingDirectory: widget.fileSystemAdapter?.currentDirectory,
+      onEscalateReasoning: (level) => activeReasoningLevel = level,
       registry: () => AgentToolRegistry.build(
         webSearchEnabled: config.webSearchEnabled,
         fileWriteEnabled: config.fileWriteEnabled,
@@ -67,6 +95,8 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
           config.enabledSkills,
         ).isNotEmpty,
         planEnabled: config.planToolEnabled,
+        notesEnabled: config.taskNotesEnabled,
+        exploreEnabled: true,
         mcpTools: config.mcpEnabled ? McpService.allTools : const [],
         imageInputEnabled:
             config.current == null ||
@@ -333,6 +363,7 @@ extension _AiAgentLoopExt on _AiAssistantOverlayState {
       case 'list_sessions':
       case 'search_sessions':
       case 'read_session':
+      case 'explore':
         return true;
       case 'read_file':
       case 'grep_file':

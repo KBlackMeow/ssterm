@@ -12,6 +12,8 @@ import '../../services/command_safety.dart';
 import '../../services/command_risk.dart';
 import '../../services/file_picker_service.dart';
 import '../../services/llm_service.dart';
+import '../../services/agent_hook_config.dart';
+import '../../services/agent_hook_runner.dart';
 import '../../services/agent_stream_client_session.dart';
 import '../../services/agent_tool_contract.dart';
 import '../../services/provider_speed_test.dart';
@@ -37,6 +39,7 @@ import 'settings_console_shell.dart';
 
 part 'settings_sheet_agent.dart';
 part 'settings_sheet_commands.dart';
+part 'settings_sheet_hooks.dart';
 part 'settings_sheet_safety.dart';
 part 'settings_sheet_shell_integration.dart';
 
@@ -160,12 +163,27 @@ class _SettingsPageState extends State<SettingsPage>
   final _dangerLabelControllers = <String, TextEditingController>{};
   final _dangerPatternControllers = <String, TextEditingController>{};
 
+  // ── Hooks tab state (desktop only) ────────────────────────────────────
+  final bool _showHooksTab = AgentHookRunner.isDesktopPlatform;
+  final AgentHookConfigStore _hookConfigStore = AgentHookConfigStore();
+  AgentHookConfiguration _hookConfig = const AgentHookConfiguration();
+  bool _hooksLoading = false;
+  bool _hooksLoaded = false;
+  final Set<String> _testingHookIds = <String>{};
+  final Map<String, String> _hookTestSummaries = <String, String>{};
+
+  int get _hooksTabIndex => 9;
+  int get _shellIntegrationTabIndex => _showHooksTab ? 10 : 9;
+
   @override
   void initState() {
     super.initState();
     _s = widget.settings.copyWith();
     _agentConfig = widget.agent ?? AgentConfig();
-    _tabController = TabController(length: 11, vsync: this);
+    _tabController = TabController(
+      length: _showHooksTab ? 12 : 11,
+      vsync: this,
+    );
     _tabController.addListener(_handleSettingsTabChanged);
     _loadPackageInfo();
     _loadCommands();
@@ -186,7 +204,13 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   void _handleSettingsTabChanged() {
-    if (_tabController.index == 9 &&
+    if (_showHooksTab &&
+        _tabController.index == _hooksTabIndex &&
+        !_hooksLoaded &&
+        !_hooksLoading) {
+      unawaited(_loadHooksConfig());
+    }
+    if (_tabController.index == _shellIntegrationTabIndex &&
         _shellIntegrationTargets.isEmpty &&
         !_shellIntegrationLoading) {
       unawaited(_loadShellIntegrations());
@@ -286,58 +310,64 @@ class _SettingsPageState extends State<SettingsPage>
 
   @override
   Widget build(BuildContext context) {
-    const destinations = [
-      SettingsConsoleDestination(
+    final destinations = [
+      const SettingsConsoleDestination(
         label: 'Appearance',
         icon: Icons.palette_outlined,
         description: 'Theme, colors, and wallpaper',
       ),
-      SettingsConsoleDestination(
+      const SettingsConsoleDestination(
         label: 'Font',
         icon: Icons.text_fields,
         description: 'Typeface, size, and character width',
       ),
-      SettingsConsoleDestination(
+      const SettingsConsoleDestination(
         label: 'Cursor',
         icon: Icons.edit_outlined,
         description: 'Shape and blink behavior',
       ),
-      SettingsConsoleDestination(
+      const SettingsConsoleDestination(
         label: 'SSH',
         icon: Icons.dns_outlined,
         description: 'Saved connection profiles',
       ),
-      SettingsConsoleDestination(
+      const SettingsConsoleDestination(
         label: 'Commands',
         icon: Icons.terminal_outlined,
         description: 'Reusable terminal commands',
       ),
-      SettingsConsoleDestination(
+      const SettingsConsoleDestination(
         label: 'Agent',
         icon: Icons.smart_toy_outlined,
         description: 'Models, tools, and providers',
       ),
-      SettingsConsoleDestination(
+      const SettingsConsoleDestination(
         label: 'Skills',
         icon: Icons.extension_outlined,
         description: 'Agent capabilities and imports',
       ),
-      SettingsConsoleDestination(
+      const SettingsConsoleDestination(
         label: 'MCP',
         icon: Icons.hub_outlined,
         description: 'External tool servers',
       ),
-      SettingsConsoleDestination(
+      const SettingsConsoleDestination(
         label: 'Safety',
         icon: Icons.shield_outlined,
         description: 'Command confirmation rules',
       ),
-      SettingsConsoleDestination(
+      if (_showHooksTab)
+        const SettingsConsoleDestination(
+          label: 'Hooks',
+          icon: Icons.webhook_outlined,
+          description: 'Lifecycle hooks (Claude Code compatible)',
+        ),
+      const SettingsConsoleDestination(
         label: 'Shell Integration',
         icon: Icons.sync_alt_outlined,
         description: 'Working-directory synchronization',
       ),
-      SettingsConsoleDestination(
+      const SettingsConsoleDestination(
         label: 'About',
         icon: Icons.info_outline,
         description: 'Application and build information',
@@ -356,18 +386,19 @@ class _SettingsPageState extends State<SettingsPage>
       dividerColor: _kDivider,
       labelStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
       unselectedLabelStyle: const TextStyle(fontSize: 12),
-      tabs: const [
-        Tab(text: 'Appearance'),
-        Tab(text: 'Font'),
-        Tab(text: 'Cursor'),
-        Tab(text: 'SSH'),
-        Tab(text: 'Commands'),
-        Tab(text: 'Agent'),
-        Tab(text: 'Skills'),
-        Tab(text: 'MCP'),
-        Tab(text: 'Safety'),
-        Tab(text: 'Shell Integration'),
-        Tab(text: 'About'),
+      tabs: [
+        const Tab(text: 'Appearance'),
+        const Tab(text: 'Font'),
+        const Tab(text: 'Cursor'),
+        const Tab(text: 'SSH'),
+        const Tab(text: 'Commands'),
+        const Tab(text: 'Agent'),
+        const Tab(text: 'Skills'),
+        const Tab(text: 'MCP'),
+        const Tab(text: 'Safety'),
+        if (_showHooksTab) const Tab(text: 'Hooks'),
+        const Tab(text: 'Shell Integration'),
+        const Tab(text: 'About'),
       ],
     );
 
@@ -381,6 +412,7 @@ class _SettingsPageState extends State<SettingsPage>
       _buildSkillsTab(),
       _buildMcpTab(),
       _buildSafetyTab(),
+      if (_showHooksTab) _buildHooksTab(),
       _buildShellIntegrationTab(),
       _buildAboutTab(),
     ];

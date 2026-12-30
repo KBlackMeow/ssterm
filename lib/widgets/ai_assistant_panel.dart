@@ -19,8 +19,12 @@ import '../services/background_command_executor.dart'
     show CommandExecutionUpdateListener, CommandSilenceDecider;
 import '../services/agent_context_budget.dart';
 import '../services/agent_execution_budget.dart';
+import '../services/agent_explore_subagent.dart';
+import '../services/agent_hook_config.dart';
+import '../services/agent_hook_runner.dart';
 import '../services/agent_model.dart';
 import '../services/agent_runner.dart';
+import '../services/agent_task_notes.dart';
 import '../services/file_backup_service.dart';
 import '../services/agent_session_store.dart';
 import '../services/agent_session_registry.dart';
@@ -307,6 +311,11 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
   var _sessionNeedsTitle = true;
   late AgentSessionStore _sessionStore;
   late AgentOutputStore _outputStore;
+  final AgentConcurrencyLimiter _exploreIoLimiter = AgentConcurrencyLimiter(3);
+  late final AgentHookRunner _hookRunner = AgentHookRunner.fromStore(
+    AgentHookConfigStore(),
+    log: (msg) => _logAgent('hook $msg'),
+  );
   Future<void> _pendingSessionWrite = Future.value();
 
   TextEditingController get _textController => _agentController;
@@ -570,13 +579,14 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
       return;
     }
 
+    final now = DateTime.now();
     setState(() {
-      _messages.add(_ChatMessage.user(text, images: images));
+      _messages.add(_ChatMessage.user(text, images: images, timestamp: now));
       _pendingImages.clear();
     });
     _textController.clear();
     _nameSessionFrom(text);
-    _agentRespond(text, images: images);
+    _agentRespond(text, images: images, timestamp: now);
     _scrollToBottom();
   }
 
@@ -818,8 +828,16 @@ class _AiAssistantOverlayState extends State<AiAssistantOverlay> {
       for (final item in snapshot.items) {
         _messages.add(
           item.role == 'user'
-              ? _ChatMessage.user(item.content)
-              : _ChatMessage.ai(text: item.content),
+              ? _ChatMessage.user(
+                  item.content,
+                  timestamp: item.timestamp,
+                  omitTimestamp: item.timestamp == null,
+                )
+              : _ChatMessage.ai(
+                  text: item.content,
+                  timestamp: item.timestamp,
+                  omitTimestamp: item.timestamp == null,
+                ),
         );
       }
       if (restoredPlan.isNotEmpty) {
@@ -1632,8 +1650,12 @@ class _SessionPickerState extends State<_SessionPicker> {
           ],
         ),
         Text(
-          summary.session.updatedAt.toLocal().toString(),
-          style: TextStyle(color: foregroundDim, fontSize: 11),
+          _formatFullTimestamp(summary.session.updatedAt),
+          style: TextStyle(
+            color: foregroundDim,
+            fontSize: 11,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
         const SizedBox(height: 10),
         Expanded(
@@ -1785,13 +1807,28 @@ class _SessionPickerState extends State<_SessionPicker> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              isUser ? 'You' : 'Agent',
-              style: TextStyle(
-                color: foregroundDim,
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
-              ),
+            Row(
+              children: [
+                Text(
+                  isUser ? 'You' : 'Agent',
+                  style: TextStyle(
+                    color: foregroundDim,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (item.timestamp != null) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    _formatCompactTimestamp(item.timestamp!),
+                    style: TextStyle(
+                      color: foregroundDim.withValues(alpha: 0.75),
+                      fontSize: 10,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ],
             ),
             const SizedBox(height: 4),
             Text(
@@ -1904,12 +1941,13 @@ class _SessionPickerCardState extends State<_SessionPickerCard> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        session.updatedAt.toLocal().toString(),
+                        _formatFullTimestamp(session.updatedAt),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: widget.foregroundDim,
                           fontSize: 10,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
                     ],

@@ -564,23 +564,51 @@ extension _AgentSettingsExt on _SettingsPageState {
   // ── Planning section ──────────────────────────────────────────────────
   Widget _buildPlanSection() {
     return _consoleSurface(
-      child: SwitchListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
-        dense: true,
-        title: const Text(
-          'Enable task checklist (`update_plan`)',
-          style: TextStyle(color: _kFg, fontSize: 13),
-        ),
-        subtitle: const Text(
-          'After a few tool calls, lets the agent keep a step checklist for '
-          'multi-step tasks. Shown in chat and updated in place. Some '
-          'smaller models never use it; it costs no tokens until offered.',
-          style: TextStyle(color: _kFgMuted, fontSize: 11, height: 1.3),
-        ),
-        value: _agentConfig.planToolEnabled,
-        activeThumbColor: _kAccent,
-        onChanged: (v) =>
-            _agentApply(_agentConfig.copyWith(planToolEnabled: v)),
+      child: Column(
+        children: [
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 0,
+            ),
+            dense: true,
+            title: const Text(
+              'Enable task checklist (`update_plan`)',
+              style: TextStyle(color: _kFg, fontSize: 13),
+            ),
+            subtitle: const Text(
+              'Lets the agent keep a step checklist for multi-step tasks. '
+              'Shown in chat and updated in place.',
+              style: TextStyle(color: _kFgMuted, fontSize: 11, height: 1.3),
+            ),
+            value: _agentConfig.planToolEnabled,
+            activeThumbColor: _kAccent,
+            onChanged: (v) =>
+                _agentApply(_agentConfig.copyWith(planToolEnabled: v)),
+          ),
+          const Divider(height: 1, color: _kDivider),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 0,
+            ),
+            dense: true,
+            title: const Text(
+              'Enable task working memory (`update_notes`)',
+              style: TextStyle(color: _kFg, fontSize: 13),
+            ),
+            subtitle: const Text(
+              'Stores per-task findings, ruled-out dead ends, and key files '
+              'locally under ~/.ssterm/agent-notes/ and refreshes them after '
+              'context compaction. Zero interruption on short tasks (<6 turns).',
+              style: TextStyle(color: _kFgMuted, fontSize: 11, height: 1.3),
+            ),
+            value: _agentConfig.taskNotesEnabled,
+            activeThumbColor: _kAccent,
+            onChanged: (v) =>
+                _agentApply(_agentConfig.copyWith(taskNotesEnabled: v)),
+          ),
+        ],
       ),
     );
   }

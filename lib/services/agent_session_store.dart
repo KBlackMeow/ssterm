@@ -40,7 +40,16 @@ class AgentSessionSnapshot {
 
   /// Renders the persisted plan & read-only tool history into a single inert
   /// context block that can be injected on session restore, or null if empty.
+  ///
+  /// When a persisted plan exists and every step is already `completed`, the
+  /// previous task finished cleanly — suppress the stale checklist and old
+  /// tool history so a brand-new user request in the restored session is not
+  /// polluted by the completed task's state.
   String? restoredStateBlock() {
+    final allCompleted =
+        plan.isNotEmpty &&
+        plan.every((step) => (step['status'] ?? '') == 'completed');
+    if (allCompleted) return null;
     if (plan.isEmpty && toolHistory.isEmpty) return null;
     final buf = StringBuffer('<restored_session_state>\n');
     if (plan.isNotEmpty) {
@@ -100,6 +109,7 @@ class AgentSessionSnapshot {
         AgentSessionTranscriptItem(
           role: role,
           content: _truncate(SecretRedactor.redact(cleaned)),
+          timestamp: item.timestamp?.toUtc(),
         ),
       );
     }
@@ -245,10 +255,15 @@ class AgentSessionSnapshot {
 /// 持久化 transcript 中的一项，保留角色和序列化内容，供恢复会话时重建 provider
 /// 对话历史。
 class AgentSessionTranscriptItem {
-  const AgentSessionTranscriptItem({required this.role, required this.content});
+  const AgentSessionTranscriptItem({
+    required this.role,
+    required this.content,
+    this.timestamp,
+  });
 
   final String role;
   final String content;
+  final DateTime? timestamp;
 
   factory AgentSessionTranscriptItem.fromJson(Object? raw) {
     if (raw is! Map) throw const FormatException('Invalid transcript item');
@@ -260,13 +275,26 @@ class AgentSessionTranscriptItem {
         content.length > AgentSessionSnapshot.maxItemCharacters + 64) {
       throw const FormatException('Invalid transcript item');
     }
-    return AgentSessionTranscriptItem(role: role, content: content);
+    final rawTs = raw['timestamp'];
+    final parsedTs = rawTs is String ? DateTime.tryParse(rawTs)?.toUtc() : null;
+    return AgentSessionTranscriptItem(
+      role: role,
+      content: content,
+      timestamp: parsedTs,
+    );
   }
 
-  AgentConversationItem toConversationItem() =>
-      AgentConversationItem.text(role: role, content: content);
+  AgentConversationItem toConversationItem() => AgentConversationItem.text(
+    role: role,
+    content: content,
+    timestamp: timestamp,
+  );
 
-  Map<String, String> toJson() => {'role': role, 'content': content};
+  Map<String, String> toJson() => {
+    'role': role,
+    'content': content,
+    if (timestamp != null) 'timestamp': timestamp!.toUtc().toIso8601String(),
+  };
 }
 
 /// 描述恢复结果：没有可恢复记录、成功恢复，或因版本/数据问题丢弃记录。

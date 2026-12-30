@@ -119,9 +119,16 @@ class AgentProviderTools {
   }
 
   /// Serializes the shared transcript to OpenAI Chat Completions messages.
+  ///
+  /// When [includeReasoningContent] is true, any stored `reasoningContent` is
+  /// sanitized and attached. When [requireReasoningContent] is also true (e.g.
+  /// DeepSeek thinking mode), assistant tool-call turns without recorded
+  /// reasoning still emit `'reasoning_content': ''` so strict provider
+  /// validation does not reject the continuation with HTTP 400.
   static List<Map<String, Object?>> openAiMessages(
     Iterable<AgentConversationItem> transcript, {
     bool includeReasoningContent = false,
+    bool requireReasoningContent = false,
   }) => [
     for (final item in answeredTranscript(transcript))
       if (item.role != null)
@@ -145,11 +152,13 @@ class AgentProviderTools {
         {
           'role': 'assistant',
           'content': item.content,
-          if (includeReasoningContent && item.reasoningContent != null)
-            'reasoning_content':
-                AgentStreamDegenerationGuard.sanitizeReasoning(
-                  item.reasoningContent!,
-                ),
+          if (includeReasoningContent &&
+              (item.reasoningContent != null || requireReasoningContent))
+            'reasoning_content': item.reasoningContent == null
+                ? ''
+                : AgentStreamDegenerationGuard.sanitizeReasoning(
+                    item.reasoningContent!,
+                  ),
           'tool_calls': [
             for (final call in item.toolCalls)
               {

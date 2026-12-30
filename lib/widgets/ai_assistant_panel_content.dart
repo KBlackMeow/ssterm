@@ -837,65 +837,72 @@ class _AiPanelContent extends StatelessWidget {
     if (msg.isUser) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 12),
-        child: Row(
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 24,
-              height: 24,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: const Color(0xFF2472C8).withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Icon(
-                Icons.person_outline,
-                size: 14,
-                color: const Color(0xFF2472C8),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (msg.text.isNotEmpty)
-                    Text(
-                      msg.text,
-                      style: TextStyle(
-                        color: fg,
-                        fontSize: 13,
-                        height: 1.5,
-                        fontFamily: _agentBodyFontFamily,
-                        fontFamilyFallback: _agentBodyFontFallback,
-                        fontWeight: FontWeight.w400,
-                      ),
-                    ),
-                  for (final image in msg.images)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(6),
-                            child: Image.memory(
-                              base64Decode(image.base64Data),
-                              width: 180,
-                              height: 120,
-                              fit: BoxFit.cover,
-                            ),
+            if (msg.timestamp != null)
+              _buildMessageTimestamp(msg.timestamp!, dim),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 24,
+                  height: 24,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2472C8).withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Icon(
+                    Icons.person_outline,
+                    size: 14,
+                    color: const Color(0xFF2472C8),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (msg.text.isNotEmpty)
+                        Text(
+                          msg.text,
+                          style: TextStyle(
+                            color: fg,
+                            fontSize: 13,
+                            height: 1.5,
+                            fontFamily: _agentBodyFontFamily,
+                            fontFamilyFallback: _agentBodyFontFallback,
+                            fontWeight: FontWeight.w400,
                           ),
-                          const SizedBox(height: 3),
-                          Text(
-                            image.displayName,
-                            style: TextStyle(color: fg, fontSize: 12),
+                        ),
+                      for (final image in msg.images)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(6),
+                                child: Image.memory(
+                                  base64Decode(image.base64Data),
+                                  width: 180,
+                                  height: 120,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                image.displayName,
+                                style: TextStyle(color: fg, fontSize: 12),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -904,90 +911,154 @@ class _AiPanelContent extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 24,
-            height: 24,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: _kAccent.withValues(alpha: 0.2),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: const Icon(Icons.auto_awesome, size: 14, color: _kAccent),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (msg.error != null)
-                  // Explicit SelectableText + copy button: the bare Text relied
-                  // on the transcript's SelectionArea, which is unreliable
-                  // for this card (selection is dropped on list rebuilds and
-                  // on touch platforms), leaving the error uncopyable.
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: SelectableText(
-                          msg.error!,
-                          style: const TextStyle(
-                            color: Color(0xFFFF6E67),
-                            fontSize: 13,
-                            height: 1.5,
+          if (msg.timestamp != null)
+            _buildMessageTimestamp(msg.timestamp!, dim),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 24,
+                height: 24,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: _kAccent.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Icon(
+                  Icons.auto_awesome,
+                  size: 14,
+                  color: _kAccent,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (msg.error != null)
+                      // Explicit SelectableText + copy button: the bare Text relied
+                      // on the transcript's SelectionArea, which is unreliable
+                      // for this card (selection is dropped on list rebuilds and
+                      // on touch platforms), leaving the error uncopyable.
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: SelectableText(
+                              msg.error!,
+                              style: const TextStyle(
+                                color: Color(0xFFFF6E67),
+                                fontSize: 13,
+                                height: 1.5,
+                              ),
+                            ),
                           ),
+                          IconButton(
+                            tooltip: 'Copy',
+                            visualDensity: VisualDensity.compact,
+                            iconSize: 14,
+                            constraints: const BoxConstraints(
+                              minWidth: 28,
+                              minHeight: 28,
+                            ),
+                            padding: EdgeInsets.zero,
+                            color: const Color(0xFFFF6E67),
+                            icon: const Icon(Icons.copy_rounded),
+                            onPressed: () => Clipboard.setData(
+                              ClipboardData(text: msg.error!),
+                            ),
+                          ),
+                        ],
+                      )
+                    else ...[
+                      if (msg.streaming &&
+                          msg.reasoningTokenCount == null &&
+                          msg.text.isEmpty)
+                        const _WaitingDots(),
+                      if (msg.reasoning != null)
+                        _ReasoningSection(
+                          reasoning: msg.reasoning!,
+                          tokenCount: msg.reasoningTokenCount,
+                          isExactTokenCount:
+                              msg.hasExactReasoningTokenCount == true,
                         ),
-                      ),
-                      IconButton(
-                        tooltip: 'Copy',
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 14,
-                        constraints: const BoxConstraints(
-                          minWidth: 28,
-                          minHeight: 28,
+                      if (markdownEnabled && msg.text.isNotEmpty)
+                        _buildMarkdown(context, msg.text, fg)
+                      else
+                        Text(
+                          msg.text,
+                          style: TextStyle(color: fg, fontSize: 13, height: 1.5),
                         ),
-                        padding: EdgeInsets.zero,
-                        color: const Color(0xFFFF6E67),
-                        icon: const Icon(Icons.copy_rounded),
-                        onPressed: () =>
-                            Clipboard.setData(ClipboardData(text: msg.error!)),
-                      ),
                     ],
-                  )
-                else ...[
-                  if (msg.streaming &&
-                      msg.reasoningTokenCount == null &&
-                      msg.text.isEmpty)
-                    const _WaitingDots(),
-                  if (msg.reasoning != null)
-                    _ReasoningSection(
-                      reasoning: msg.reasoning!,
-                      tokenCount: msg.reasoningTokenCount,
-                      isExactTokenCount:
-                          msg.hasExactReasoningTokenCount == true,
-                    ),
-                  if (markdownEnabled && msg.text.isNotEmpty)
-                    _buildMarkdown(context, msg.text, fg)
-                  else
-                    Text(
-                      msg.text,
-                      style: TextStyle(color: fg, fontSize: 13, height: 1.5),
-                    ),
-                ],
-                // Proposed commands no longer render here at all — every
-                // command (dangerous or not) now surfaces as its own
-                // `_DangerProposal` card (see ai_assistant_panel_loop.dart's
-                // per-command confirmation gate), inserted as a separate
-                // message right after this one.
-              ],
-            ),
+                    // Proposed commands no longer render here at all — every
+                    // command (dangerous or not) now surfaces as its own
+                    // `_DangerProposal` card (see ai_assistant_panel_loop.dart's
+                    // per-command confirmation gate), inserted as a separate
+                    // message right after this one.
+                  ],
+                ),
+              ),
+            ],
           ),
         ],
       ),
     );
   }
+
+  Widget _buildMessageTimestamp(DateTime timestamp, Color dim) {
+    final compact = _formatCompactTimestamp(timestamp);
+    final full = _formatFullTimestamp(timestamp);
+    return SelectionContainer.disabled(
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Tooltip(
+          message: full,
+          waitDuration: const Duration(milliseconds: 400),
+          child: Text(
+            compact,
+            style: TextStyle(
+              color: dim.withValues(alpha: 0.72),
+              fontSize: 10,
+              height: 1.2,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String _twoDigits(int n) => n.toString().padLeft(2, '0');
+
+String _formatFullTimestamp(DateTime dt) {
+  final local = dt.toLocal();
+  return '${local.year.toString().padLeft(4, '0')}-'
+      '${_twoDigits(local.month)}-${_twoDigits(local.day)} '
+      '${_twoDigits(local.hour)}:${_twoDigits(local.minute)}:'
+      '${_twoDigits(local.second)}';
+}
+
+String _formatCompactTimestamp(DateTime dt, {DateTime? now}) {
+  final local = dt.toLocal();
+  final ref = (now ?? DateTime.now()).toLocal();
+  final sameYear = local.year == ref.year;
+  final sameDay =
+      sameYear && local.month == ref.month && local.day == ref.day;
+  if (sameDay) {
+    return '${_twoDigits(local.hour)}:${_twoDigits(local.minute)}:'
+        '${_twoDigits(local.second)}';
+  }
+  if (sameYear) {
+    return '${_twoDigits(local.month)}-${_twoDigits(local.day)} '
+        '${_twoDigits(local.hour)}:${_twoDigits(local.minute)}';
+  }
+  return '${local.year.toString().padLeft(4, '0')}-'
+      '${_twoDigits(local.month)}-${_twoDigits(local.day)} '
+      '${_twoDigits(local.hour)}:${_twoDigits(local.minute)}';
 }
 
 /// Compact slash-command completion rendered directly above the input. It is

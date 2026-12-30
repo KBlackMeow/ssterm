@@ -4,10 +4,12 @@ import 'dart:io';
 import 'agent_context_budget.dart';
 import 'agent_conversation_manager.dart';
 import 'agent_execution_budget.dart';
+import 'agent_hook_runner.dart';
 import 'agent_model.dart';
 import 'agent_repeat_guard.dart';
 import 'agent_stream_client_session.dart';
 import 'agent_stream_degeneration_guard.dart';
+import 'agent_task_notes.dart';
 import 'agent_tool_batch.dart';
 import 'agent_tool_contract.dart';
 import 'agent_tool_registry.dart';
@@ -61,6 +63,12 @@ class AgentRunner {
     this.lastPromptTokenCount,
     this.isConcurrentReadOnly,
     this.maxReadOnlyConcurrency = 4,
+    this.saveOutput,
+    this.taskNotes,
+    this.hookRunner,
+    this.sessionId,
+    this.workingDirectory,
+    this.onEscalateReasoning,
     Future<void> Function(Duration)? delay,
     DateTime Function()? clock,
     this.log,
@@ -78,10 +86,25 @@ class AgentRunner {
   final AgentExecutionBudget budget;
   final bool Function(AgentToolCall call)? isConcurrentReadOnly;
   final int maxReadOnlyConcurrency;
+  final AgentOutputArchiver? saveOutput;
+  final AgentTaskNotesStore? taskNotes;
+  final AgentHookRunner? hookRunner;
+  final String? sessionId;
+  final String? workingDirectory;
+  final void Function(AgentReasoningLevel level)? onEscalateReasoning;
   final Future<void> Function(Duration) _delay;
   final DateTime Function() _clock;
   final _repeats = AgentRepeatGuard();
   bool _repeatLimitReached = false;
+  int _notesRemindersEmitted = 0;
+  int _lastNotesRefreshIteration = 0;
+  bool _pendingNotesCompactionRefresh = false;
+  int _stopHookBlockCount = 0;
+  bool _userPromptHookRan = false;
+  static const int _notesReminderStartIteration = 6;
+  static const int _notesReminderInterval = 5;
+  static const int _maxNotesReminders = 2;
+  static const int _notesRefreshInterval = 5;
   final void Function(String message)? log;
   final _listeners = <void Function(AgentRunnerEvent)>{};
   final _cancelled = Completer<void>();
@@ -120,10 +143,15 @@ class AgentRunner {
     if (_state != AgentRunState.paused || result.toolCallId != _pending?.id) {
       throw StateError('Result must answer the paused tool call.');
     }
+    final pausedCall = _pending!;
     budget.resumeClock(_clock());
-    _results.add(_guardRepeat(_pending!, result));
+    _results.add(_guardRepeat(pausedCall, result));
     _pending = null;
-    return _drive(resumed: result, stopAfterResume: stop);
+    return _drive(
+      resumed: result,
+      resumedCall: pausedCall,
+      stopAfterResume: stop,
+    );
   }
 
   /// Invalidates pending work immediately, including a non-cooperative tool or
@@ -161,13 +189,22 @@ class AgentRunner {
 
   Future<void> _drive({
     AgentToolResult? resumed,
+    AgentToolCall? resumedCall,
     bool stopAfterResume = false,
   }) async {
     _state = AgentRunState.running;
     _emit(const AgentRunStarted());
     try {
       if (resumed != null && !isCancelled) {
-        _emit(AgentToolCompleted(resumed));
+        final finalizedResumed = await _active(
+          _runPostToolHook(resumedCall, resumed),
+        );
+        if (!isCancelled &&
+            _results.isNotEmpty &&
+            _results.last.toolCallId == finalizedResumed.toolCallId) {
+          _results[_results.length - 1] = finalizedResumed;
+        }
+        if (!isCancelled) _emit(AgentToolCompleted(finalizedResumed));
         if (!isCancelled && stopAfterResume) {
           _state = AgentRunState.stopped;
           _flushResults(missingReason: 'user rejected the pending operation');
@@ -175,6 +212,14 @@ class AgentRunner {
           _stopForRepeat();
         } else if (!isCancelled) {
           await _executeBatch();
+        }
+      } else if (!_userPromptHookRan && !isCancelled) {
+        _userPromptHookRan = true;
+        final blockedReason = await _runUserPromptSubmitHook();
+        if (isCancelled) return;
+        if (blockedReason != null) {
+          _stop('[Blocked by UserPromptSubmit hook] $blockedReason');
+          return;
         }
       }
       while (_state == AgentRunState.running) {
@@ -239,7 +284,11 @@ class AgentRunner {
         _results.clear();
         history.add(
           _calls.isEmpty
-              ? AgentConversationItem.text(role: 'assistant', content: text)
+              ? AgentConversationItem.text(
+                  role: 'assistant',
+                  content: text,
+                  timestamp: _clock(),
+                )
               : AgentConversationItem.assistantToolCalls(
                   _calls,
                   content: text.isEmpty ? null : text,
@@ -249,6 +298,7 @@ class AgentRunner {
                           reply.reasoning,
                         ),
                   thinkingBlocks: reply.thinkingBlocks,
+                  timestamp: _clock(),
                 ),
         );
         _emit(
@@ -265,6 +315,19 @@ class AgentRunner {
         );
         if (isCancelled) break;
         if (_calls.isEmpty) {
+          final stopBlock = await _runStopHook(text);
+          if (isCancelled) break;
+          if (stopBlock != null) {
+            history.add(
+              AgentConversationItem.text(
+                role: 'user',
+                content:
+                    '[Stop hook requested continuation] $stopBlock\n'
+                    'Address this before concluding.',
+              ),
+            );
+            continue;
+          }
           _state = AgentRunState.completed;
           break;
         }
@@ -353,14 +416,112 @@ class AgentRunner {
       await _executeSingleCall(call, shellBudgetAlreadyConsumed: false);
     }
     if (_state == AgentRunState.paused) return;
+    _applySemanticStallCheck();
+    _applyTaskNotesReminderAndRefresh();
     _flushResults();
     if (_state == AgentRunState.running) {
       _emit(const AgentStatusChanged('Feedback sent, AI thinking…'));
     }
   }
 
+  void _applyTaskNotesReminderAndRefresh() {
+    final store = taskNotes;
+    if (store == null || _state != AgentRunState.running || _results.isEmpty) {
+      return;
+    }
+    final notesUpdatedThisTurn = _calls.any(
+      (c) =>
+          c.name == 'update_notes' &&
+          _results.any((r) => r.toolCallId == c.id && !r.isError),
+    );
+    if (notesUpdatedThisTurn) {
+      _lastNotesRefreshIteration = iteration;
+      _pendingNotesCompactionRefresh = false;
+      return;
+    }
+    if (store.hasNotes) {
+      final duePeriodic =
+          iteration - _lastNotesRefreshIteration >= _notesRefreshInterval;
+      if (_pendingNotesCompactionRefresh || duePeriodic) {
+        _pendingNotesCompactionRefresh = false;
+        _lastNotesRefreshIteration = iteration;
+        _appendToLastResult(
+          '[ssterm task notes refreshed]\n${store.current.toContextBlock()}',
+        );
+      }
+      return;
+    }
+    // Short tasks (<6 turns) receive zero reminders; longer tasks receive at
+    // most 2 reminders to record structured working memory.
+    if (iteration >= _notesReminderStartIteration &&
+        _notesRemindersEmitted < _maxNotesReminders &&
+        (iteration - _notesReminderStartIteration) % _notesReminderInterval ==
+            0) {
+      _notesRemindersEmitted++;
+      _appendToLastResult(
+        '[ssterm notes reminder] This task has reached turn $iteration. '
+        'Consider calling `update_notes` to save your verified findings, '
+        'ruled-out dead ends, key files/artifact IDs, and next step so '
+        'context compaction will not lose progress.',
+      );
+    }
+  }
+
+  void _appendToLastResult(String note) {
+    if (_results.isEmpty) return;
+    final last = _results.last;
+    _results[_results.length - 1] = AgentToolResult(
+      toolCallId: last.toolCallId,
+      content: '${last.content}\n\n$note',
+      isError: last.isError,
+      images: last.images,
+    );
+  }
+
+  void _applySemanticStallCheck() {
+    if (_state != AgentRunState.running || _calls.isEmpty || _results.isEmpty) {
+      return;
+    }
+    final planUpdated = _calls.any(
+      (c) =>
+          c.name == 'update_plan' &&
+          _results.any((r) => r.toolCallId == c.id && !r.isError),
+    );
+    final notesUpdated = _calls.any(
+      (c) =>
+          c.name == 'update_notes' &&
+          _results.any((r) => r.toolCallId == c.id && !r.isError),
+    );
+    final stall = _repeats.recordTurnOutcome(
+      iteration: iteration,
+      calls: _calls,
+      results: _results,
+      planUpdated: planUpdated,
+      notesUpdated: notesUpdated,
+    );
+    if (stall == null) return;
+    log?.call(
+      'semantic_stall kind=${stall.kind.name} '
+      'notices=${_repeats.stallNoticesEmitted}/${AgentRepeatGuard.maxStallNotices}',
+    );
+    if (stall.shouldEscalateReasoning) {
+      onEscalateReasoning?.call(AgentReasoningLevel.high);
+    }
+    final last = _results.last;
+    _results[_results.length - 1] = AgentToolResult(
+      toolCallId: last.toolCallId,
+      content: '${last.content}\n\n${stall.message}',
+      isError: last.isError,
+      images: last.images,
+    );
+  }
+
   bool _canRunConcurrently(AgentToolCall call) {
-    if (call.name == 'use_skill' || call.name == 'update_plan') return false;
+    if (call.name == 'use_skill' ||
+        call.name == 'update_plan' ||
+        call.name == 'update_notes') {
+      return false;
+    }
     return isConcurrentReadOnly?.call(call) == true;
   }
 
@@ -401,7 +562,28 @@ class AgentRunner {
 
   Future<AgentToolExecution> _runToolSafe(AgentToolCall call) async {
     try {
-      return await executeTool(call, this);
+      final pre = await _runPreToolHook(call);
+      if (isCancelled) throw const _RunCancelled();
+      if (pre.blocked) {
+        return AgentToolExecution.completed(
+          AgentToolResult(
+            toolCallId: call.id,
+            content:
+                '[Blocked by PreToolUse hook] ${pre.reason ?? 'Disallowed by hook.'}',
+            isError: true,
+          ),
+        );
+      }
+      final execution = await executeTool(call, this);
+      if (isCancelled || execution.result == null) return execution;
+      final withPre = _appendHookContext(
+        execution.result!,
+        pre.combinedAdditionalContext,
+      );
+      final withPost = await _runPostToolHook(call, withPre);
+      return execution.stop
+          ? AgentToolExecution.stopped(withPost)
+          : AgentToolExecution.completed(withPost);
     } on _RunCancelled {
       rethrow;
     } catch (error) {
@@ -430,13 +612,28 @@ class AgentRunner {
     _emit(AgentToolStarted(call));
     if (isCancelled) return;
     AgentToolExecution execution;
+    AgentHookOutcome preHook = AgentHookOutcome.allow;
     try {
       toolCallCount++;
-      execution = switch (call.name) {
-        'use_skill' => await _active(_loadSkill(call)),
-        'update_plan' => _updatePlan(call),
-        _ => await _active(executeTool(call, this)),
-      };
+      preHook = await _active(_runPreToolHook(call));
+      if (isCancelled) throw const _RunCancelled();
+      if (preHook.blocked) {
+        execution = AgentToolExecution.completed(
+          AgentToolResult(
+            toolCallId: call.id,
+            content:
+                '[Blocked by PreToolUse hook] ${preHook.reason ?? 'Disallowed by hook.'}',
+            isError: true,
+          ),
+        );
+      } else {
+        execution = switch (call.name) {
+          'use_skill' => await _active(_loadSkill(call)),
+          'update_plan' => _updatePlan(call),
+          'update_notes' => await _active(_updateNotes(call)),
+          _ => await _active(executeTool(call, this)),
+        };
+      }
     } on _RunCancelled {
       rethrow;
     } catch (error) {
@@ -455,13 +652,19 @@ class AgentRunner {
       budget.pauseClock(_clock());
       return;
     }
-    final result = execution.result;
+    var result = execution.result;
     if (result != null) {
       if (result.toolCallId != call.id) {
         throw StateError('Mismatched tool result id.');
       }
-      // The plan tool neither counts toward nor breaks a repeat streak.
-      final guarded = call.name == 'update_plan'
+      if (!preHook.blocked) {
+        result = _appendHookContext(result, preHook.combinedAdditionalContext);
+        result = await _active(_runPostToolHook(call, result));
+        if (isCancelled) return;
+      }
+      // The plan and notes tools neither count toward nor break a repeat streak.
+      final guarded =
+          (call.name == 'update_plan' || call.name == 'update_notes')
           ? result
           : _guardRepeat(call, result);
       _results.add(guarded);
@@ -516,6 +719,60 @@ class AgentRunner {
     _emit(AgentPlanUpdated(plan));
     return AgentToolExecution.completed(
       AgentToolResult(toolCallId: call.id, content: '[Plan updated]'),
+    );
+  }
+
+  Future<AgentToolExecution> _updateNotes(AgentToolCall call) async {
+    final store = taskNotes;
+    if (store == null) {
+      return AgentToolExecution.completed(
+        AgentToolResult(
+          toolCallId: call.id,
+          content: '[Notes unavailable] Task working memory is disabled.',
+          isError: true,
+        ),
+      );
+    }
+    String? readStr(String key) {
+      final v = call.arguments[key];
+      return v is String && v.trim().isNotEmpty ? v.trim() : null;
+    }
+
+    final goal = readStr('goal');
+    final findings = readStr('verified_findings');
+    final ruledOut = readStr('ruled_out');
+    final keyFiles = readStr('key_files');
+    final nextStep = readStr('next_step');
+    if (goal == null &&
+        findings == null &&
+        ruledOut == null &&
+        keyFiles == null &&
+        nextStep == null) {
+      return AgentToolExecution.completed(
+        AgentToolResult(
+          toolCallId: call.id,
+          content:
+              '[Notes rejected] Supply at least one non-empty section '
+              '(goal, verified_findings, ruled_out, key_files, or next_step).',
+          isError: true,
+        ),
+      );
+    }
+    await store.update(
+      goal: goal,
+      verifiedFindings: findings,
+      ruledOut: ruledOut,
+      keyFiles: keyFiles,
+      nextStep: nextStep,
+    );
+    if (isCancelled) throw const _RunCancelled();
+    _lastNotesRefreshIteration = iteration;
+    _pendingNotesCompactionRefresh = false;
+    return AgentToolExecution.completed(
+      AgentToolResult(
+        toolCallId: call.id,
+        content: '[Task notes saved]',
+      ),
     );
   }
 
@@ -609,7 +866,11 @@ class AgentRunner {
         history: history,
         budget: contextBudget,
         lastPromptTokenCount: lastPromptTokenCount,
+        saveOutput: saveOutput,
         planSteps: planSteps,
+        taskNotesMarkdown: taskNotes?.hasNotes == true
+            ? taskNotes!.current.toMarkdown()
+            : null,
         force: force,
         isCurrent: () => !isCancelled,
         onStart: () => _emit(const AgentStatusChanged('Compressing context…')),
@@ -619,11 +880,55 @@ class AgentRunner {
     );
     if (isCancelled) return;
     _emit(const AgentStatusChanged(null));
-    if (outcome == AgentCompactionOutcome.summarized ||
+    if (outcome == AgentCompactionOutcome.pruned ||
+        outcome == AgentCompactionOutcome.summarized ||
         outcome == AgentCompactionOutcome.trimmed) {
       lastPromptTokenCount = null;
       log?.call('context_compaction result=${outcome.name}');
+      // Automatically re-inject task notes at the tail after compaction so
+      // long runs never lose verified findings or ruled-out dead ends.
+      if (taskNotes?.hasNotes == true) {
+        _injectTaskNotesAfterCompaction();
+      }
     }
+  }
+
+  void _injectTaskNotesAfterCompaction() {
+    final store = taskNotes;
+    if (store == null || !store.hasNotes) return;
+    final block = store.current.toContextBlock();
+    if (history.isNotEmpty) {
+      final last = history.last;
+      if (last.toolResults.isNotEmpty) {
+        final results = List<AgentToolResult>.of(last.toolResults);
+        final tail = results.last;
+        if (!tail.content.contains('<task_notes>')) {
+          results[results.length - 1] = AgentToolResult(
+            toolCallId: tail.toolCallId,
+            content: '${tail.content}\n\n$block',
+            isError: tail.isError,
+            images: tail.images,
+          );
+          history[history.length - 1] = AgentConversationItem.toolResults(
+            results,
+          );
+          _lastNotesRefreshIteration = iteration;
+          return;
+        }
+      } else if (last.role == 'user') {
+        final existing = last.content ?? '';
+        if (!existing.contains('<task_notes>')) {
+          history[history.length - 1] = AgentConversationItem.text(
+            role: 'user',
+            content: '$existing\n\n$block'.trim(),
+            images: last.images,
+          );
+          _lastNotesRefreshIteration = iteration;
+          return;
+        }
+      }
+    }
+    _pendingNotesCompactionRefresh = true;
   }
 
   static const _maxDegenerationRetries = 2;
@@ -702,7 +1007,10 @@ class AgentRunner {
             'Retrying ($degenerationRetries/$_maxDegenerationRetries)…',
           ),
         );
-        await _active(_delay(const Duration(milliseconds: 500)));
+        final backoff = degenerationRetries == 1
+            ? const Duration(milliseconds: 500)
+            : const Duration(milliseconds: 1500);
+        await _active(_delay(backoff));
         if (isCancelled) throw const _RunCancelled();
         _emit(const AgentResponseStarted());
         _emit(const AgentStatusChanged('Retrying request…'));
@@ -716,10 +1024,7 @@ class AgentRunner {
         final message = AgentStreamLogSanitizer.message(error).toLowerCase();
         if (empty &&
             !recoveredContext &&
-            (message.contains('context length') ||
-                message.contains('context_length') ||
-                message.contains('maximum context') ||
-                message.contains('too many tokens'))) {
+            _isContextLengthError(message)) {
           recoveredContext = true;
           await _compact(force: true);
           if (isCancelled) throw const _RunCancelled();
@@ -802,6 +1107,115 @@ class AgentRunner {
     }
     throw StateError('Model retry attempts exhausted.');
   }
+  Future<String?> _runUserPromptSubmitHook() async {
+    final hooks = hookRunner;
+    if (hooks == null) return null;
+    var userIdx = -1;
+    for (var i = history.length - 1; i >= 0; i--) {
+      if (history[i].role == 'user') {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx < 0) return null;
+    final prompt = history[userIdx].content ?? '';
+    final outcome = await _active(
+      hooks.runUserPromptSubmit(
+        prompt: prompt,
+        sessionId: sessionId,
+        cwd: workingDirectory,
+      ),
+    );
+    if (outcome.blocked) {
+      return outcome.reason ?? 'Disallowed by UserPromptSubmit hook.';
+    }
+    final extra = outcome.combinedAdditionalContext;
+    if (extra.isNotEmpty) {
+      final item = history[userIdx];
+      history[userIdx] = AgentConversationItem.text(
+        role: 'user',
+        content: '${item.content ?? ''}\n\n<hook_context>\n$extra\n</hook_context>'
+            .trim(),
+        images: item.images,
+      );
+    }
+    return null;
+  }
+
+  Future<AgentHookOutcome> _runPreToolHook(AgentToolCall call) async {
+    final hooks = hookRunner;
+    if (hooks == null) return AgentHookOutcome.allow;
+    return hooks.runPreToolUse(
+      toolName: call.name,
+      toolInput: Map<String, Object?>.unmodifiable(call.arguments),
+      toolCallId: call.id,
+      sessionId: sessionId,
+      cwd: workingDirectory,
+    );
+  }
+
+  Future<AgentToolResult> _runPostToolHook(
+    AgentToolCall? call,
+    AgentToolResult result,
+  ) async {
+    final hooks = hookRunner;
+    if (hooks == null || call == null) return result;
+    final outcome = await hooks.runPostToolUse(
+      toolName: call.name,
+      toolInput: Map<String, Object?>.unmodifiable(call.arguments),
+      toolResponse: result.content,
+      isError: result.isError,
+      toolCallId: call.id,
+      sessionId: sessionId,
+      cwd: workingDirectory,
+    );
+    return _appendHookContext(result, outcome.combinedAdditionalContext);
+  }
+
+  Future<String?> _runStopHook(String assistantText) async {
+    final hooks = hookRunner;
+    if (hooks == null) return null;
+    if (_stopHookBlockCount >= AgentHookRunner.maxStopHookBlocks) {
+      return null;
+    }
+    final outcome = await _active(
+      hooks.runStop(
+        stopHookActive: _stopHookBlockCount > 0,
+        lastAssistantMessage: assistantText,
+        sessionId: sessionId,
+        cwd: workingDirectory,
+      ),
+    );
+    if (!outcome.blocked) return null;
+    _stopHookBlockCount++;
+    return outcome.reason ?? 'Stop hook requested additional work.';
+  }
+
+  static AgentToolResult _appendHookContext(
+    AgentToolResult result,
+    String additionalContext,
+  ) {
+    if (additionalContext.isEmpty) return result;
+    return AgentToolResult(
+      toolCallId: result.toolCallId,
+      content:
+          '${result.content}\n\n<hook_context>\n$additionalContext\n</hook_context>',
+      isError: result.isError,
+      images: result.images,
+    );
+  }
+
+  static bool _isContextLengthError(String lowerMessage) =>
+      lowerMessage.contains('context length') ||
+      lowerMessage.contains('context_length') ||
+      lowerMessage.contains('maximum context') ||
+      lowerMessage.contains('too many tokens') ||
+      lowerMessage.contains('prompt is too long') ||
+      lowerMessage.contains('input is too long') ||
+      lowerMessage.contains('exceeds the maximum') ||
+      lowerMessage.contains('token limit') ||
+      lowerMessage.contains('request too large') ||
+      lowerMessage.contains('maximum prompt length');
 }
 
 class _RunCancelled implements Exception {

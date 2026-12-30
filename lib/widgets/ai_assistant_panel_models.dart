@@ -104,6 +104,11 @@ class _ChatMessage {
   /// compatibility.
   _ToolOutputData? toolOutputData;
 
+  /// Creation time of this chat message, shown subtly under user and AI
+  /// bubbles. Nullable for hot-reload compatibility and legacy restored
+  /// snapshots that predate timestamps.
+  final DateTime? timestamp;
+
   _ChatMessage._({
     required this.text,
     this.reasoning,
@@ -127,12 +132,20 @@ class _ChatMessage {
     this.mcpResultData,
     this.toolCallData,
     this.toolOutputData,
+    this.timestamp,
   });
 
   factory _ChatMessage.user(
     String text, {
     List<AgentImageAttachment> images = const [],
-  }) => _ChatMessage._(text: text, isUser: true, images: images);
+    DateTime? timestamp,
+    bool omitTimestamp = false,
+  }) => _ChatMessage._(
+    text: text,
+    isUser: true,
+    images: images,
+    timestamp: omitTimestamp ? null : (timestamp ?? DateTime.now()),
+  );
 
   factory _ChatMessage.ai({
     required String text,
@@ -140,6 +153,8 @@ class _ChatMessage {
     int? reasoningTokenCount,
     bool? hasExactReasoningTokenCount,
     String? error,
+    DateTime? timestamp,
+    bool omitTimestamp = false,
   }) => _ChatMessage._(
     text: text,
     reasoning: reasoning,
@@ -147,6 +162,7 @@ class _ChatMessage {
     hasExactReasoningTokenCount: hasExactReasoningTokenCount,
     isUser: false,
     error: error,
+    timestamp: omitTimestamp ? null : (timestamp ?? DateTime.now()),
   );
 
   /// Inline "command card" inserted into the chat after the agent loop runs

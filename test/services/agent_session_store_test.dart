@@ -75,6 +75,44 @@ void main() {
       expect(restored.runState?['phase'], 'executing');
       expect(restored.runState?['criteria'], isA<List>());
     });
+
+    test('round-trips per-message timestamps and tolerates legacy items without timestamps', () {
+      final ts1 = DateTime.utc(2026, 12, 30, 14, 5, 9);
+      final ts2 = DateTime.utc(2026, 12, 30, 14, 5, 22);
+      final snapshot = AgentSessionSnapshot.fromHistory(
+        sessionId: 'local-default',
+        history: [
+          AgentConversationItem.text(
+            role: 'user',
+            content: 'hello',
+            timestamp: ts1,
+          ),
+          AgentConversationItem.text(
+            role: 'assistant',
+            content: 'hi there',
+            timestamp: ts2,
+          ),
+        ],
+        savedAt: DateTime.utc(2026, 12, 30, 14, 6, 0),
+      );
+
+      final restored = AgentSessionSnapshot.fromJson(snapshot.toJson());
+      expect(restored.items, hasLength(2));
+      expect(restored.items[0].timestamp, ts1);
+      expect(restored.items[1].timestamp, ts2);
+      expect(restored.items[0].toConversationItem().timestamp, ts1);
+
+      // Legacy snapshot item without a `timestamp` key still loads cleanly.
+      final legacy = AgentSessionSnapshot.fromJson({
+        'version': 1,
+        'sessionId': 'local-default',
+        'savedAt': '2026-01-01T00:00:00.000Z',
+        'items': [
+          {'role': 'user', 'content': 'legacy'},
+        ],
+      });
+      expect(legacy.items.single.timestamp, isNull);
+    });
   });
 
   group('AgentSessionStore', () {

@@ -72,6 +72,70 @@ extension _AiAgentExecutionExt on _AiAssistantOverlayState {
         );
       }
     }
+    if (call.name == 'explore') {
+      final task = (call.arguments['task'] as String? ?? '').trim();
+      final scope = call.arguments['scope'] as String?;
+      if (task.isEmpty) {
+        return _toolResult(
+          call,
+          '[explore failed] task is required.',
+          isError: true,
+        );
+      }
+      setState(() => _agentLoopStatus = 'Exploring: $task');
+      final contextWindow = config.resolvedModel == null
+          ? null
+          : config.current?.modelContextWindows[config.resolvedModel];
+      final allowBash = widget.onExecuteAsync != null;
+      final subagent = AgentExploreSubagent(
+        modelFactory: (subPrompt) => ExploreLlmAgentModel(
+          config: config,
+          systemPrompt: subPrompt,
+          allowedToolNames: allowBash
+              ? AgentExploreSubagent.allowedToolNames
+              : AgentExploreSubagent.allowedToolNames
+                    .where((n) => n != 'bash')
+                    .toSet(),
+          conversationId: '${_sessionStore.sessionId}-explore-${call.id}',
+        ),
+        outputStore: _outputStore,
+        fileSystem: widget.fileSystemAdapter,
+        sessionRegistry: _sessionRegistry,
+        currentSessionId: _sessionStore.sessionId,
+        dangerousPolicy: config.dangerousPolicy,
+        dlpRedactionEnabled: config.dlpRedactionEnabled,
+        contextWindowTokens: contextWindow,
+        ioLimiter: _exploreIoLimiter,
+        runReadOnlyShell: widget.onExecuteAsync == null
+            ? null
+            : (cmd, {required isCancelled}) async {
+                final exec = await widget.onExecuteAsync!(
+                  cmd,
+                  isCancelled: isCancelled,
+                );
+                if (exec == null) return null;
+                return (output: exec.output, exitCode: exec.exitCode);
+              },
+      );
+      final report = await subagent.run(
+        task: task,
+        scope: scope,
+        isParentCancelled: () => !mounted || gen != _generation || runner.isCancelled,
+      );
+      if (!mounted || gen != _generation) {
+        return const AgentToolExecution.stopped();
+      }
+      setState(
+        () => _messages.add(
+          _ChatMessage.toolOutput(
+            toolName: 'explore',
+            content: report.content,
+            isError: report.isError,
+          ),
+        ),
+      );
+      return _toolResult(call, report.content, isError: report.isError);
+    }
     if (AgentSessionReadTools.toolNames.contains(call.name)) {
       final result = await AgentSessionReadTools(
         registry: _sessionRegistry,

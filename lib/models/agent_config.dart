@@ -694,6 +694,11 @@ class AgentConfig {
   /// token cost; stronger models are expected to use it.
   bool planToolEnabled;
 
+  /// Enable task-isolated local working memory (`update_notes`), persisted
+  /// under `~/.ssterm/agent-notes/<sessionId>/<taskId>.md` and refreshed
+  /// automatically after compaction and every 5 turns.
+  bool taskNotesEnabled;
+
   /// 是否允许模型提出文件写入/编辑提案。开启只开放提案能力；
   /// 每个文件仍需用户在界面点击应用后才会写入磁盘。
   bool fileWriteEnabled;
@@ -723,6 +728,7 @@ class AgentConfig {
     this.markdownEnabled = true,
     this.webSearchEnabled = false,
     this.planToolEnabled = true,
+    this.taskNotesEnabled = true,
     this.fileWriteEnabled = true,
     this.enabledSkills,
     DangerousCommandsPolicy? dangerousPolicy,
@@ -763,6 +769,7 @@ class AgentConfig {
     'markdownEnabled': markdownEnabled,
     'webSearchEnabled': webSearchEnabled,
     'planToolEnabled': planToolEnabled,
+    'taskNotesEnabled': taskNotesEnabled,
     'fileWriteEnabled': fileWriteEnabled,
     // Serialise as a sorted list so the JSON diff stays stable across
     // saves (toggling unrelated settings shouldn't reshuffle this).
@@ -873,6 +880,7 @@ class AgentConfig {
       markdownEnabled: json['markdownEnabled'] as bool? ?? true,
       webSearchEnabled: json['webSearchEnabled'] as bool? ?? false,
       planToolEnabled: json['planToolEnabled'] as bool? ?? true,
+      taskNotesEnabled: json['taskNotesEnabled'] as bool? ?? true,
       fileWriteEnabled: json['fileWriteEnabled'] as bool? ?? true,
       enabledSkills: parsedEnabledSkills,
       // Missing key (old config) → DangerousCommandsPolicy() defaults
@@ -899,6 +907,7 @@ class AgentConfig {
     bool? markdownEnabled,
     bool? webSearchEnabled,
     bool? planToolEnabled,
+    bool? taskNotesEnabled,
     bool? fileWriteEnabled,
     Set<String>? enabledSkills,
     bool resetEnabledSkills = false,
@@ -918,6 +927,7 @@ class AgentConfig {
     markdownEnabled: markdownEnabled ?? this.markdownEnabled,
     webSearchEnabled: webSearchEnabled ?? this.webSearchEnabled,
     planToolEnabled: planToolEnabled ?? this.planToolEnabled,
+    taskNotesEnabled: taskNotesEnabled ?? this.taskNotesEnabled,
     fileWriteEnabled: fileWriteEnabled ?? this.fileWriteEnabled,
     enabledSkills: resetEnabledSkills
         ? null

@@ -74,10 +74,12 @@ class SensitivePathPolicy {
     if (_matchesHomeSegment(lower, '.ssterm/api_keys') ||
         _matchesHomeSegment(lower, '.ssterm/backups') ||
         _matchesHomeSegment(lower, '.ssterm/agent-output') ||
+        _matchesHomeSegment(lower, '.ssterm/agent-notes') ||
+        _matchesHomeSegment(lower, '.ssterm/hooks.json') ||
         lower.endsWith('/.ssterm/api_keys.json') ||
         lower.endsWith('/.ssterm/api_keys.enc')) {
       return const SensitivePathVerdict.block(
-        'Access to SSTerm credential and internal store files is blocked.',
+        'Access to SSTerm credential, hook config, and internal store files is blocked.',
       );
     }
 
@@ -147,6 +149,29 @@ class SensitivePathPolicy {
 
     return const SensitivePathVerdict.allow();
   }
+
+  /// Hard-blocks writes/edits to SSTerm's own security-critical files (API
+  /// keys and hook configurations, including skill-level `hooks.json`) so an
+  /// agent cannot self-modify executable hook definitions or steal keys.
+  static String? writeBlockReason(String resolvedPath, {String? homeDir}) {
+    final normalized = _normalizePath(resolvedPath, homeDir: homeDir);
+    final lower = normalized.toLowerCase();
+    if (_matchesHomeSegment(lower, '.ssterm/api_keys') ||
+        lower.endsWith('/.ssterm/api_keys.json') ||
+        lower.endsWith('/.ssterm/api_keys.enc')) {
+      return 'Writing to SSTerm API key storage is blocked for security.';
+    }
+    if (_matchesHomeSegment(lower, '.ssterm/hooks.json') ||
+        _skillHooksPathRe.hasMatch(lower)) {
+      return 'Modifying Hook configuration files (hooks.json) is blocked for security. Edit hooks in Settings → Hooks instead.';
+    }
+    return null;
+  }
+
+  static final _skillHooksPathRe = RegExp(
+    r'/\.(?:ssterm|agents)/skills/[^/]+/(?:hooks/)?hooks\.json$',
+    caseSensitive: false,
+  );
 
   /// Returns a prominent warning string when a write/edit targets a high-risk
   /// location (shell startup scripts, SSH auth, system privilege configs,
@@ -227,7 +252,8 @@ class SensitivePathPolicy {
       }
     }
 
-    for (final match in _dotenvTokenRe.allMatches(trimmed)) {
+    final strippedUrls = _stripHttpUrls(trimmed);
+    for (final match in _dotenvTokenRe.allMatches(strippedUrls)) {
       final token = (match.group(1) ?? '').toLowerCase();
       if (!_benignEnvTemplates.contains(token)) {
         return SensitivePathVerdict.confirm(
@@ -239,8 +265,22 @@ class SensitivePathPolicy {
     return const SensitivePathVerdict.allow();
   }
 
+  /// Strips remote `http://` and `https://` URLs before scanning for local
+  /// `.env` tokens so probes like `curl https://target/.env` are not mistaken
+  /// for reading a local `.env` secret file, while `curl -d @.env https://...`
+  /// still matches the local `@.env` argument.
+  static String stripHttpUrls(String command) => _stripHttpUrls(command);
+
+  static String _stripHttpUrls(String command) =>
+      command.replaceAll(_httpUrlRe, ' ');
+
+  static final _httpUrlRe = RegExp(
+    r'''https?://[^\s"'<>|;&]+''',
+    caseSensitive: false,
+  );
+
   static final _sstermInternalRe = RegExp(
-    r'(?:~|\$HOME|\$\{HOME\}|/root|/home/[^/\s"' "'" r']+|/Users/[^/\s"' "'" r']+|[A-Za-z]:[/\\]Users[/\\][^/\\\s"' "'" r']+)[/\\]\.ssterm[/\\](?:api_keys(?:\.json|\.enc)?|backups|agent-output)\b',
+    r'(?:~|\$HOME|\$\{HOME\}|/root|/home/[^/\s"' "'" r']+|/Users/[^/\s"' "'" r']+|[A-Za-z]:[/\\]Users[/\\][^/\\\s"' "'" r']+)[/\\]\.(?:ssterm[/\\](?:api_keys(?:\.json|\.enc)?|backups|agent-output|agent-notes|hooks\.json)\b|(?:ssterm|agents)[/\\]skills[/\\][^/\s"' "'" r']+[/\\](?:hooks[/\\])?hooks\.json\b)',
     caseSensitive: false,
   );
 

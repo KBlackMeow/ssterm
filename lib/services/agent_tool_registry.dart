@@ -11,6 +11,12 @@ class AgentToolRegistry {
 
   AgentToolRegistry._(this.definitions, this._mcpToolsByNativeName);
 
+  /// Constructs a registry directly from an explicit list of built-in
+  /// [definitions] (for example, isolated read-only subagents).
+  factory AgentToolRegistry.fromDefinitions(
+    List<AgentToolDefinition> definitions,
+  ) => AgentToolRegistry._(List.unmodifiable(definitions), const {});
+
   List<String> get names => definitions.map((tool) => tool.name).toList();
 
   AgentToolDefinition? byName(String name) {
@@ -23,10 +29,13 @@ class AgentToolRegistry {
   /// Restricts a first native-tool request to a focused subset. Shell and a
   /// structured question remain available so the Agent can always take a safe
   /// next step or ask for missing authority.
-  AgentToolRegistry limitedTo(Set<String> allowedNames) {
+  AgentToolRegistry limitedTo(
+    Set<String> allowedNames, {
+    bool strict = false,
+  }) {
     const required = {'bash', 'ask_user_question'};
     final allowed = {
-      ...required,
+      if (!strict) ...required,
       ...allowedNames,
       if (allowedNames.contains('mcp')) ..._mcpToolsByNativeName.keys,
     };
@@ -74,6 +83,8 @@ class AgentToolRegistry {
     bool fileWriteEnabled = false,
     bool skillsEnabled = false,
     bool planEnabled = false,
+    bool notesEnabled = false,
+    bool exploreEnabled = false,
     bool imageInputEnabled = true,
     Iterable<McpTool> mcpTools = const [],
   }) {
@@ -350,6 +361,61 @@ class AgentToolRegistry {
                 'required': ['step', 'status'],
                 'additionalProperties': false,
               },
+            ),
+          },
+        ),
+      );
+    }
+    if (notesEnabled) {
+      definitions.add(
+        const AgentToolDefinition(
+          name: 'update_notes',
+          description:
+              'Update the task-isolated working memory file (separate from '
+              'update_plan). Pass only the sections you want to update; '
+              'omitted sections keep their existing content. Use on long '
+              'tasks to persist verified findings, ruled-out dead ends, '
+              'key files/artifacts, and the next step across compactions.',
+          parameters: {
+            'goal': AgentToolParameter.string(
+              description: 'Original user goal and hard constraints.',
+            ),
+            'verified_findings': AgentToolParameter.string(
+              description: 'Verified facts, observations, and evidence.',
+            ),
+            'ruled_out': AgentToolParameter.string(
+              description:
+                  'Failed hypotheses or dead ends that should not be repeated.',
+            ),
+            'key_files': AgentToolParameter.string(
+              description: 'Important file paths, commands, or out-* artifact IDs.',
+            ),
+            'next_step': AgentToolParameter.string(
+              description: 'Current checkpoint and concrete next step.',
+            ),
+          },
+        ),
+      );
+    }
+    if (exploreEnabled) {
+      definitions.add(
+        const AgentToolDefinition(
+          name: 'explore',
+          description:
+              'Delegate a read-only multi-file or multi-directory investigation '
+              'to an isolated subagent. The subagent can only use read-only '
+              'tools (no edits, no destructive commands) and returns a compact '
+              'structured evidence report so raw large outputs do not bloat '
+              'the main conversation context. Multiple explore calls may run '
+              'concurrently.',
+          parameters: {
+            'task': AgentToolParameter.string(
+              required: true,
+              description: 'Concrete read-only question or investigation goal.',
+            ),
+            'scope': AgentToolParameter.string(
+              description:
+                  'Optional directory paths, files, or log locations to focus on.',
             ),
           },
         ),
